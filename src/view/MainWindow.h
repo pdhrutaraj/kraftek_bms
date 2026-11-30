@@ -55,6 +55,7 @@ private:
     void stopRs485Listening(bool logMessage = true);
     void updateRs485ListenerControls();
     void runX3CellVoltageTest(int cellNumber);
+    void runX3BankParameterTest(const QString &parameter);
     void runX3TemperatureTest(int registerAddress);
     void appendRs485Log(const QString &message);
     void reportUnverifiedRs485Parameter(const QString &parameter);
