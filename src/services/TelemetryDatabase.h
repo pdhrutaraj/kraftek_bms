@@ -19,6 +19,18 @@ struct HistoricalReading {
     double batterySocPct = 0.0;
     double batterySohPct = 0.0;
     bool sensorValid = false;
+
+    // Independent validity for historical bank measurements.
+    bool bankVoltageValid = true;
+    bool bankCurrentValid = true;
+    bool bankSocValid = true;
+    bool bankSohValid = true;
+
+    // Independent validity for historical battery measurements.
+    bool batteryVoltageValid = true;
+    bool batteryTemperatureValid = true;
+    bool batterySocValid = true;
+    bool batterySohValid = true;
 };
 
 struct HistoricalEvent {

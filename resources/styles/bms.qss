@@ -32,7 +32,7 @@ QLabel#statusOnline { color: #55d8b1; font-size: 9px; font-weight: 800; }
 QLabel#statusFault { color: #ff6577; font-size: 9px; font-weight: 800; }
 QLabel#statusUnavailable { color: #a9bac8; font-size: 9px; font-weight: 800; }
 QLabel#batteryVoltage { color: #f1f6fb; font-size: 30px; font-weight: 750; }
-QLabel#batteryStatValue { color: #e3edf5; font-size: 15px; font-weight: 650; }
+QLabel#batteryStatValue, QLabel#batteryTemperature, QLabel#batterySoc, QLabel#batterySoh { color: #e3edf5; font-size: 15px; font-weight: 650; }
 QFrame#thinSeparator { background: #273746; }
 QProgressBar#socBar { background: #263746; border: 0; border-radius: 3px; }
 QProgressBar#socBar::chunk { background: #42c9ad; border-radius: 3px; }

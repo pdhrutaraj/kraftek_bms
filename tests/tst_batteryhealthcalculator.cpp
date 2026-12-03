@@ -1,4 +1,3 @@
-
 #include <QtTest>
 #include <limits>
 
@@ -23,14 +22,21 @@ private:
 
 private slots:
     void emptyInput();
+    void oneValidBatteryProvidesBankSoh();
+    void twoValidBatteriesProvideBankSoh();
+    void threeValidBatteriesProvideBankSoh();
     void fourBatterySeriesBank();
     void weakestBatteryIsSelected();
-    void invalidSensorIsExcluded();
+    void invalidSensorDoesNotInvalidateValidSoh();
+    void invalidSohFlagIsExcluded();
     void invalidSohBoundariesAreRejected();
-    void nonFiniteMeasurementsAreRejected();
+    void nonFiniteSohIsRejectedButOtherChannelsAreIndependent();
     void sohBoundaryZeroAndHundredAreValid();
     void equalSohKeepsFirstBattery();
     void allInvalidReadingsAreUnavailable();
+    void duplicateBatteryIdsAreIgnored();
+    void outOfRangeBatteryIdsAreIgnored();
+    void weakestSupplementaryChannelValidityIsExplicit();
 };
 
 void BatteryHealthCalculatorTest::emptyInput() {
@@ -40,6 +46,42 @@ void BatteryHealthCalculatorTest::emptyInput() {
     QCOMPARE(result.validBatteryCount, 0);
     QCOMPARE(result.invalidBatteryCount, 0);
     QCOMPARE(result.weakestBatteryId, -1);
+}
+
+void BatteryHealthCalculatorTest::oneValidBatteryProvidesBankSoh() {
+    const auto result = BatteryHealthCalculator::calculate({
+        battery(2, 87.0)
+    });
+
+    QVERIFY(result.available);
+    QCOMPARE(result.validBatteryCount, 1);
+    QCOMPARE(result.bankSohPct, 87.0);
+    QCOMPARE(result.weakestBatteryId, 2);
+}
+
+void BatteryHealthCalculatorTest::twoValidBatteriesProvideBankSoh() {
+    const auto result = BatteryHealthCalculator::calculate({
+        battery(1, 94.0),
+        battery(4, 82.0)
+    });
+
+    QVERIFY(result.available);
+    QCOMPARE(result.validBatteryCount, 2);
+    QCOMPARE(result.bankSohPct, 82.0);
+    QCOMPARE(result.weakestBatteryId, 4);
+}
+
+void BatteryHealthCalculatorTest::threeValidBatteriesProvideBankSoh() {
+    const auto result = BatteryHealthCalculator::calculate({
+        battery(1, 96.0),
+        battery(2, 89.0),
+        battery(4, 93.0)
+    });
+
+    QVERIFY(result.available);
+    QCOMPARE(result.validBatteryCount, 3);
+    QCOMPARE(result.bankSohPct, 89.0);
+    QCOMPARE(result.weakestBatteryId, 2);
 }
 
 void BatteryHealthCalculatorTest::fourBatterySeriesBank() {
@@ -77,7 +119,7 @@ void BatteryHealthCalculatorTest::weakestBatteryIsSelected() {
     QCOMPARE(result.weakestTemperatureC, 31.0);
 }
 
-void BatteryHealthCalculatorTest::invalidSensorIsExcluded() {
+void BatteryHealthCalculatorTest::invalidSensorDoesNotInvalidateValidSoh() {
     const QList<BatteryReading> readings = {
         battery(1, 95.0),
         battery(2, 10.0, 12.0, 25.0, false),
@@ -85,6 +127,23 @@ void BatteryHealthCalculatorTest::invalidSensorIsExcluded() {
     };
 
     const auto result = BatteryHealthCalculator::calculate(readings);
+
+    QVERIFY(result.available);
+    QCOMPARE(result.validBatteryCount, 3);
+    QCOMPARE(result.invalidBatteryCount, 0);
+    QCOMPARE(result.bankSohPct, 10.0);
+    QCOMPARE(result.weakestBatteryId, 2);
+}
+
+void BatteryHealthCalculatorTest::invalidSohFlagIsExcluded() {
+    BatteryReading invalid = battery(2, 10.0);
+    invalid.sohValid = false;
+
+    const auto result = BatteryHealthCalculator::calculate({
+        battery(1, 95.0),
+        invalid,
+        battery(3, 85.0)
+    });
 
     QVERIFY(result.available);
     QCOMPARE(result.validBatteryCount, 2);
@@ -109,7 +168,7 @@ void BatteryHealthCalculatorTest::invalidSohBoundariesAreRejected() {
     QCOMPARE(result.weakestBatteryId, 3);
 }
 
-void BatteryHealthCalculatorTest::nonFiniteMeasurementsAreRejected() {
+void BatteryHealthCalculatorTest::nonFiniteSohIsRejectedButOtherChannelsAreIndependent() {
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double infinity = std::numeric_limits<double>::infinity();
 
@@ -123,8 +182,8 @@ void BatteryHealthCalculatorTest::nonFiniteMeasurementsAreRejected() {
     const auto result = BatteryHealthCalculator::calculate(readings);
 
     QVERIFY(result.available);
-    QCOMPARE(result.validBatteryCount, 1);
-    QCOMPARE(result.invalidBatteryCount, 3);
+    QCOMPARE(result.validBatteryCount, 3);
+    QCOMPARE(result.invalidBatteryCount, 1);
     QCOMPARE(result.bankSohPct, 80.0);
     QCOMPARE(result.weakestBatteryId, 4);
 }
@@ -158,14 +217,17 @@ void BatteryHealthCalculatorTest::equalSohKeepsFirstBattery() {
     QCOMPARE(result.weakestBatteryId, 2);
 }
 
-
 void BatteryHealthCalculatorTest::allInvalidReadingsAreUnavailable() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+
+    BatteryReading first = battery(1, 90.0, 12.6, 25.0, false);
+    first.sohValid = false;
+
     const auto result = BatteryHealthCalculator::calculate({
-        battery(1, 90.0, 12.6, 25.0, false),
+        first,
         battery(2, -1.0),
         battery(3, 101.0),
-        battery(4, 80.0,
-                std::numeric_limits<double>::quiet_NaN())
+        battery(4, nan)
     });
 
     QVERIFY(!result.available);
@@ -174,7 +236,58 @@ void BatteryHealthCalculatorTest::allInvalidReadingsAreUnavailable() {
     QCOMPARE(result.weakestBatteryId, -1);
 }
 
+
+void BatteryHealthCalculatorTest::duplicateBatteryIdsAreIgnored() {
+    const auto result = BatteryHealthCalculator::calculate({
+        battery(1, 95.0),
+        battery(1, 10.0), // Duplicate: ignored
+        battery(2, 85.0),
+        battery(2, 70.0)  // Duplicate: ignored
+    });
+
+    QVERIFY(result.available);
+    QCOMPARE(result.validBatteryCount, 2);
+    QCOMPARE(result.invalidBatteryCount, 0);
+    QCOMPARE(result.bankSohPct, 85.0);
+    QCOMPARE(result.weakestBatteryId, 2);
+}
+
+void BatteryHealthCalculatorTest::outOfRangeBatteryIdsAreIgnored() {
+    const auto result = BatteryHealthCalculator::calculate({
+        battery(0, 10.0),
+        battery(1, 95.0),
+        battery(5, 1.0),
+        battery(4, 88.0)
+    });
+
+    QVERIFY(result.available);
+    QCOMPARE(result.validBatteryCount, 2);
+    QCOMPARE(result.invalidBatteryCount, 0);
+    QCOMPARE(result.bankSohPct, 88.0);
+    QCOMPARE(result.weakestBatteryId, 4);
+}
+
+void BatteryHealthCalculatorTest::weakestSupplementaryChannelValidityIsExplicit() {
+    BatteryReading weakest = battery(2, 72.0, 12.3, 31.0);
+    weakest.voltageValid = false;
+    weakest.temperatureValid = false;
+
+    const auto result = BatteryHealthCalculator::calculate({
+        battery(1, 95.0),
+        weakest,
+        battery(3, 88.0)
+    });
+
+    QVERIFY(result.available);
+    QCOMPARE(result.bankSohPct, 72.0);
+    QCOMPARE(result.weakestBatteryId, 2);
+
+    QVERIFY(!result.weakestVoltageValid);
+    QVERIFY(!result.weakestTemperatureValid);
+    // Numeric values are not meaningful when their validity flags are false.
+    // Consumers must check the corresponding validity flag before displaying them.
+}
+
 QTEST_GUILESS_MAIN(BatteryHealthCalculatorTest)
 
 #include "tst_batteryhealthcalculator.moc"
-

@@ -86,7 +86,11 @@ private:
     {
         auto *s = status(card);
         auto *voltage = card->findChild<QLabel *>("batteryVoltage");
-        auto values = card->findChildren<QLabel *>("batteryStatValue");
+        QList<QLabel *> values{
+                card->findChild<QLabel *>("batteryTemperature"),
+                card->findChild<QLabel *>("batterySoc"),
+                card->findChild<QLabel *>("batterySoh")
+            };
         auto *soc = card->findChild<QProgressBar *>("socBar");
         auto *soh = card->findChild<QProgressBar *>("sohBar");
 
@@ -152,7 +156,11 @@ private slots:
             auto *card = batteryCards.at(i);
             auto *s = status(card);
             auto *voltage = card->findChild<QLabel *>("batteryVoltage");
-            auto values = card->findChildren<QLabel *>("batteryStatValue");
+            QList<QLabel *> values{
+                card->findChild<QLabel *>("batteryTemperature"),
+                card->findChild<QLabel *>("batterySoc"),
+                card->findChild<QLabel *>("batterySoh")
+            };
             auto *soc = card->findChild<QProgressBar *>("socBar");
             auto *soh = card->findChild<QProgressBar *>("sohBar");
 
@@ -188,19 +196,73 @@ private slots:
         const auto batteryCards = cards();
         QCOMPARE(batteryCards.size(), 4);
 
-        verifyUnavailable(batteryCards.at(1),
-                          QStringLiteral("● SENSOR FAULT"));
+        auto *faultStatus = status(batteryCards.at(1));
+        auto *faultVoltage = batteryCards.at(1)->findChild<QLabel *>("batteryVoltage");
+        auto *faultTemperature = batteryCards.at(1)->findChild<QLabel *>("batteryTemperature");
+        auto *faultSoc = batteryCards.at(1)->findChild<QProgressBar *>("socBar");
+        auto *faultSoh = batteryCards.at(1)->findChild<QProgressBar *>("sohBar");
+
+        QVERIFY(faultStatus);
+        QVERIFY(faultVoltage);
+        QVERIFY(faultTemperature);
+        QVERIFY(faultSoc);
+        QVERIFY(faultSoh);
+
+        QCOMPARE(faultStatus->text(), QStringLiteral("● SENSOR FAULT"));
+        QCOMPARE(faultVoltage->text(), QStringLiteral("12.51"));
+        QVERIFY(faultTemperature->text() != QStringLiteral("N/A"));
+        QVERIFY(faultSoc->isEnabled());
+        QVERIFY(faultSoh->isEnabled());
+        QCOMPARE(faultSoc->value(), 76);
+        QCOMPARE(faultSoh->value(), 93);
 
         for (int i : {0, 2, 3}) {
             auto *s = status(batteryCards.at(i));
             QVERIFY(s);
             QCOMPARE(s->text(), QStringLiteral("● ONLINE"));
 
-            auto *voltage = batteryCards.at(i)->findChild<QLabel *>(
-                "batteryVoltage");
+            auto *voltage = batteryCards.at(i)->findChild<QLabel *>("batteryVoltage");
             QVERIFY(voltage);
             QVERIFY(voltage->text() != QStringLiteral("N/A"));
         }
+    }
+
+    void invalidChannelsDoNotHideOtherBatteryMetrics()
+    {
+        QVERIFY(source_);
+
+        source_->readings()[2].voltageValid = false;
+        source_->readings()[2].temperatureValid = false;
+        controller_->refresh();
+
+        const auto batteryCards = cards();
+        QCOMPARE(batteryCards.size(), 4);
+
+        auto *s = status(batteryCards.at(2));
+        auto *voltage = batteryCards.at(2)->findChild<QLabel *>("batteryVoltage");
+        auto *temperature = batteryCards.at(2)->findChild<QLabel *>("batteryTemperature");
+        auto *socValue = batteryCards.at(2)->findChild<QLabel *>("batterySoc");
+        auto *sohValue = batteryCards.at(2)->findChild<QLabel *>("batterySoh");
+        auto *soc = batteryCards.at(2)->findChild<QProgressBar *>("socBar");
+        auto *soh = batteryCards.at(2)->findChild<QProgressBar *>("sohBar");
+
+        QVERIFY(s);
+        QVERIFY(voltage);
+        QVERIFY(temperature);
+        QVERIFY(socValue);
+        QVERIFY(sohValue);
+        QVERIFY(soc);
+        QVERIFY(soh);
+
+        QCOMPARE(s->text(), QStringLiteral("● ONLINE"));
+        QCOMPARE(voltage->text(), QStringLiteral("N/A"));
+        QCOMPARE(temperature->text(), QStringLiteral("N/A"));
+        QCOMPARE(socValue->text(), QStringLiteral("77%"));
+        QCOMPARE(sohValue->text(), QStringLiteral("92.0%"));
+        QVERIFY(soc->isEnabled());
+        QVERIFY(soh->isEnabled());
+        QCOMPARE(soc->value(), 77);
+        QCOMPARE(soh->value(), 92);
     }
 
     void staleAndMissingTelemetryAreUnavailable()
@@ -233,16 +295,29 @@ private slots:
         controller_->refresh();
 
         auto batteryCards = cards();
-        verifyUnavailable(batteryCards.at(0),
-                          QStringLiteral("● SENSOR FAULT"));
+        auto *faultStatus = status(batteryCards.at(0));
+        auto *faultVoltage = batteryCards.at(0)->findChild<QLabel *>("batteryVoltage");
+        auto *faultSoc = batteryCards.at(0)->findChild<QProgressBar *>("socBar");
+        auto *faultSoh = batteryCards.at(0)->findChild<QProgressBar *>("sohBar");
+
+        QVERIFY(faultStatus);
+        QVERIFY(faultVoltage);
+        QVERIFY(faultSoc);
+        QVERIFY(faultSoh);
+
+        QCOMPARE(faultStatus->text(), QStringLiteral("● SENSOR FAULT"));
+        QCOMPARE(faultVoltage->text(), QStringLiteral("12.50"));
+        QVERIFY(faultSoc->isEnabled());
+        QVERIFY(faultSoh->isEnabled());
+        QCOMPARE(faultSoc->value(), 75);
+        QCOMPARE(faultSoh->value(), 94);
 
         source_->readings()[0].sensorValid = true;
         controller_->refresh();
 
         batteryCards = cards();
         auto *s = status(batteryCards.at(0));
-        auto *voltage = batteryCards.at(0)->findChild<QLabel *>(
-            "batteryVoltage");
+        auto *voltage = batteryCards.at(0)->findChild<QLabel *>("batteryVoltage");
         auto *soc = batteryCards.at(0)->findChild<QProgressBar *>("socBar");
         auto *soh = batteryCards.at(0)->findChild<QProgressBar *>("sohBar");
 

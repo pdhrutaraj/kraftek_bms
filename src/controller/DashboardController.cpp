@@ -1,6 +1,7 @@
 #include "DashboardController.h"
 
 #include <cmath>
+#include <limits>
 
 DashboardController::DashboardController(
     BatteryModel *model,
@@ -29,27 +30,63 @@ void DashboardController::refresh()
     const auto readings = source_->readBatteries();
     BankStatus s = source_->readBankStatus();
 
-    bool bankFinite =
-        std::isfinite(s.voltageV) &&
-        std::isfinite(s.currentA) &&
-        std::isfinite(s.socPct) &&
-        std::isfinite(s.sohPct);
+    const auto validPercent = [](bool flag, double value) {
+        return flag && std::isfinite(value) && value >= 0.0 && value <= 100.0;
+    };
 
-    bool readingsFinite = !readings.isEmpty();
+    const bool bankVoltageValid =
+        s.voltageValid && std::isfinite(s.voltageV);
+    const bool bankCurrentValid =
+        s.currentValid && std::isfinite(s.currentA);
+    const bool bankSocValid = validPercent(s.socValid, s.socPct);
+    const bool bankSohValid = validPercent(s.sohValid, s.sohPct);
+
+    bool seen[5] = {false, false, false, false, false};
+    bool anyBatteryChannelValid = false;
+    bool allBatteryChannelsValid = true;
+    bool allAggregateSensorsValid = true;
 
     for (const auto &r : readings) {
-        if (!std::isfinite(r.voltageV) ||
-            !std::isfinite(r.temperatureC) ||
-            !std::isfinite(r.socPct) ||
-            !std::isfinite(r.sohPct)) {
-            readingsFinite = false;
-            break;
-        }
+        if (r.id < 1 || r.id > 4 || seen[r.id])
+            continue;
+
+        seen[r.id] = true;
+
+        const bool voltageValid =
+            r.voltageValid && std::isfinite(r.voltageV);
+        const bool temperatureValid =
+            r.temperatureValid && std::isfinite(r.temperatureC);
+        const bool socValid = validPercent(r.socValid, r.socPct);
+        const bool sohValid = validPercent(r.sohValid, r.sohPct);
+
+        anyBatteryChannelValid =
+            anyBatteryChannelValid ||
+            voltageValid || temperatureValid || socValid || sohValid;
+
+        if (!voltageValid || !temperatureValid || !socValid || !sohValid)
+            allBatteryChannelsValid = false;
+
+        if (!r.sensorValid)
+            allAggregateSensorsValid = false;
     }
 
-    const bool dataAvailable = s.dataFresh && bankFinite && readingsFinite;
-    s.dataFresh = dataAvailable;
+    const bool dataFresh = s.dataFresh;
 
+    // Bank-level telemetry can be displayed independently of the
+    // four battery-block channels. Invalid channels remain NaN/N/A.
+    const bool anyBankChannelValid =
+        bankVoltageValid || bankCurrentValid ||
+        bankSocValid || bankSohValid ||
+        (s.bmsTemperatureValid && std::isfinite(s.bmsTemperatureC)) ||
+        (s.batteryTemperatureValid && std::isfinite(s.batteryTemperatureC));
+
+    // A valid individual cell channel is also fresh telemetry, even
+    // when every bank-level channel failed during this acquisition.
+    const bool dataAvailable =
+        dataFresh && (anyBankChannelValid || anyBatteryChannelValid);
+
+    // Do not turn a fresh acquisition into a stale one because a channel
+    // is invalid. The model receives the original per-channel validity.
     model_->setReadings(readings);
 
     if (!dataAvailable) {
@@ -59,7 +96,7 @@ void DashboardController::refresh()
             database_.logEvent(
                 QStringLiteral("WARNING"),
                 QStringLiteral("TELEMETRY_UNAVAILABLE"),
-                source + QStringLiteral(": waiting for valid battery telemetry"),
+                source + QStringLiteral(": waiting for fresh battery telemetry"),
                 source);
             lastAcquisitionState_ = state;
         }
@@ -67,21 +104,22 @@ void DashboardController::refresh()
         emit batteryHealthChanged(false, 0.0, 0, 0.0, 0.0, 0.0, 0, 0);
         emit diagnosticsChanged(
             QStringLiteral("UNAVAILABLE"),
-            QStringLiteral("Diagnostics are unavailable because valid telemetry has not been received."),
+            QStringLiteral("Diagnostics are unavailable because fresh battery telemetry has not been received."),
             0.0);
         emit aiDemoChanged(
             QStringLiteral("N/A"),
             QStringLiteral("NOT RUN"),
             0.0, 0.0, -1, -1, QStringList(),
-            QStringLiteral("No valid telemetry. No AI analysis was performed."));
+            QStringLiteral("No fresh telemetry. No AI analysis was performed."));
 
         emit databaseStatusChanged(
             database_.isReady()
                 ? source + QStringLiteral(" · WAITING FOR TELEMETRY · ") + database_.databasePath()
                 : QStringLiteral("DATABASE ISSUE · ") + database_.lastError());
 
+        const double nan = std::numeric_limits<double>::quiet_NaN();
         emit bankMetricsChanged(
-            0.0, 0.0, 0.0, 0.0,
+            nan, nan, nan, nan,
             s.systemState, false, s.mode);
         return;
     }
@@ -91,7 +129,7 @@ void DashboardController::refresh()
         database_.logEvent(
             QStringLiteral("INFO"),
             QStringLiteral("TELEMETRY_RESTORED"),
-            source + QStringLiteral(": valid telemetry is available again"),
+            source + QStringLiteral(": fresh battery telemetry is available again"),
             source);
     }
     lastAcquisitionState_ = source + QStringLiteral("|AVAILABLE");
@@ -108,14 +146,18 @@ void DashboardController::refresh()
         health.weakestVoltageV, health.weakestTemperatureC,
         health.validBatteryCount, health.invalidBatteryCount);
 
-    bool degraded = false;
-    for (const auto &r : readings) {
-        if (!r.sensorValid) {
-            degraded = true;
-            break;
-        }
-    }
+    const bool allFourBatteriesPresent =
+        seen[1] && seen[2] && seen[3] && seen[4];
 
+    const bool completeTelemetry =
+        allFourBatteriesPresent &&
+        allBatteryChannelsValid &&
+        bankVoltageValid &&
+        bankCurrentValid &&
+        bankSocValid &&
+        bankSohValid;
+
+    const bool degraded = !allAggregateSensorsValid || !completeTelemetry;
     const QString quality =
         degraded ? QStringLiteral("DEGRADED") : QStringLiteral("VALID");
 
@@ -123,26 +165,31 @@ void DashboardController::refresh()
         isSimulator ? source_->demoScenario() : QStringLiteral("N/A");
 
     qint64 snapshotId = -1;
-    const bool stored = database_.saveSnapshot(
-        readings, s, source, quality, scenario, &snapshotId);
+    bool stored = false;
+    bool aiStored = false;
 
-    bool aiStored = true;
-    DiagnosticResult d;
+    if (dataAvailable) {
+        stored = database_.saveSnapshot(
+            readings, s, source, quality, scenario, &snapshotId);
+    }
 
-    if (isSimulator) {
-        d = diagnostics_.evaluate(readings, s);
+    const bool runSimulatorDiagnostics =
+        isSimulator && completeTelemetry && allAggregateSensorsValid;
+
+    if (runSimulatorDiagnostics) {
+        const DiagnosticResult d = diagnostics_.evaluate(readings, s);
 
         if (stored) {
             aiStored = database_.saveDiagnostic(
                 snapshotId, scenario, d.status, d.summary,
                 d.mlClass, d.anomalyScore, d.mlScore);
-        } else {
-            aiStored = false;
         }
 
         int validSensorCount = 0;
         int invalidSensorCount = 0;
         for (const auto &reading : readings) {
+            if (reading.id < 1 || reading.id > 4)
+                continue;
             if (reading.sensorValid)
                 ++validSensorCount;
             else
@@ -172,27 +219,44 @@ void DashboardController::refresh()
             lastLoggedDiagnostic_.clear();
         }
     } else {
+        const QString reason = !completeTelemetry
+            ? QStringLiteral("Partial telemetry: all four battery blocks and bank channels are required.")
+            : QStringLiteral("Aggregate sensor fault present; simulator diagnostics were not run.");
+
         emit diagnosticsChanged(
-            QStringLiteral("NOT RUN"),
-            QStringLiteral("The synthetic demo diagnostic model is not applied to this data source."),
+            completeTelemetry ? QStringLiteral("NOT RUN")
+                              : QStringLiteral("PARTIAL"),
+            isSimulator
+                ? reason
+                : QStringLiteral("The synthetic demo diagnostic model is not applied to this data source."),
             0.0);
         emit aiDemoChanged(
             QStringLiteral("N/A"),
             QStringLiteral("NOT RUN"),
             0.0, 0.0, -1, -1, QStringList(),
-            QStringLiteral("No validated RXN field-data diagnostic model is configured."));
+            isSimulator
+                ? reason
+                : QStringLiteral("No validated RXN field-data diagnostic model is configured."));
     }
 
     if (!stored) {
         emit databaseStatusChanged(
             QStringLiteral("DATABASE WRITE ISSUE · ") + database_.lastError());
-    } else if (isSimulator && !aiStored) {
+    } else if (!completeTelemetry) {
+        emit databaseStatusChanged(
+            source + QStringLiteral(" · PARTIAL TELEMETRY · snapshot #%1 saved · %2")
+                .arg(snapshotId).arg(database_.databasePath()));
+    } else if (runSimulatorDiagnostics && !aiStored) {
         emit databaseStatusChanged(
             QStringLiteral("TELEMETRY SAVED · AI RESULT NOT SAVED · snapshot #%1")
                 .arg(snapshotId));
-    } else if (isSimulator) {
+    } else if (runSimulatorDiagnostics) {
         emit databaseStatusChanged(
             QStringLiteral("SIMULATOR · snapshot #%1 · AI demo result saved · %2")
+                .arg(snapshotId).arg(database_.databasePath()));
+    } else if (isSimulator && completeTelemetry) {
+        emit databaseStatusChanged(
+            QStringLiteral("SIMULATOR · snapshot #%1 · diagnostics not run · %2")
                 .arg(snapshotId).arg(database_.databasePath()));
     } else {
         emit databaseStatusChanged(
@@ -200,9 +264,13 @@ void DashboardController::refresh()
                 .arg(snapshotId).arg(database_.databasePath()));
     }
 
+    const double nan = std::numeric_limits<double>::quiet_NaN();
     emit bankMetricsChanged(
-        s.voltageV, s.currentA, s.socPct,
-        health.available ? health.bankSohPct : s.sohPct,
+        bankVoltageValid ? s.voltageV : nan,
+        bankCurrentValid ? s.currentA : nan,
+        bankSocValid ? s.socPct : nan,
+        health.available ? health.bankSohPct
+                         : (bankSohValid ? s.sohPct : nan),
         s.systemState, true, s.mode);
 }
 

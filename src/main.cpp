@@ -33,10 +33,19 @@ int main(int argc, char *argv[])
         QStringLiteral("simulator"));
 
     parser.addOption(sourceOption);
+
+    QCommandLineOption portOption(
+        QStringList() << QStringLiteral("p") << QStringLiteral("port"),
+        QStringLiteral("Serial port used by the RXN BMS source."),
+        QStringLiteral("port"),
+        QStringLiteral("/dev/ttyUSB0"));
+    parser.addOption(portOption);
+
     parser.process(app);
 
     const QString selectedSource =
         parser.value(sourceOption).trimmed().toLower();
+    const QString selectedPort = parser.value(portOption).trimmed();
 
     std::unique_ptr<IBatteryDataSource> source;
 
@@ -45,8 +54,10 @@ int main(int argc, char *argv[])
         qInfo() << "Data source: SIMULATOR";
     }
     else if (selectedSource == QStringLiteral("rxn")) {
-        source = std::make_unique<RxnBmsDataSource>();
-        qInfo() << "Data source: RXN_BMS (placeholder, no serial communication)";
+        source = std::make_unique<RxnBmsDataSource>(selectedPort);
+        qInfo().noquote()
+            << QStringLiteral("Data source: RXN_BMS · port %1")
+                   .arg(selectedPort);
     }
     else {
         qCritical() << "Invalid data source:" << selectedSource;

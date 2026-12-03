@@ -13,14 +13,20 @@ QList<AlarmRecord> AlarmEngine::evaluate(
 {
     QList<AlarmRecord> alarms;
 
-    // Evaluate each individual battery.
     for (const BatteryReading &r : readings) {
 
-        // Reject invalid or non-finite sensor measurements.
-        if (!r.sensorValid ||
-            !qIsFinite(r.voltageV) ||
-            !qIsFinite(r.temperatureC)) {
+        const bool voltageAvailable =
+            r.sensorValid &&
+            r.voltageValid &&
+            qIsFinite(r.voltageV);
 
+        const bool temperatureAvailable =
+            r.sensorValid &&
+            r.temperatureValid &&
+            qIsFinite(r.temperatureC);
+
+        // Report one sensor fault per battery.
+        if (!voltageAvailable || !temperatureAvailable) {
             alarms.append({
                 AlarmCode::BatterySensorFault,
                 AlarmSeverity::Critical,
@@ -29,12 +35,11 @@ QList<AlarmRecord> AlarmEngine::evaluate(
                     "Battery %1 sensor fault or invalid measurement")
                     .arg(r.id)
             });
-
-            continue;
         }
 
-        // Individual battery undervoltage.
-        if (r.voltageV < config_.undervoltageThresholdV) {
+        // Evaluate voltage independently.
+        if (voltageAvailable &&
+            r.voltageV < config_.undervoltageThresholdV) {
 
             alarms.append({
                 AlarmCode::BatteryUndervoltage,
@@ -47,8 +52,9 @@ QList<AlarmRecord> AlarmEngine::evaluate(
             });
         }
 
-        // Individual battery overtemperature.
-        if (r.temperatureC > config_.overtemperatureThresholdC) {
+        // Evaluate temperature independently.
+        if (temperatureAvailable &&
+            r.temperatureC > config_.overtemperatureThresholdC) {
 
             alarms.append({
                 AlarmCode::BatteryOvertemperature,
@@ -62,9 +68,7 @@ QList<AlarmRecord> AlarmEngine::evaluate(
         }
     }
 
-    // Bank data freshness.
     if (!bank.dataFresh) {
-
         alarms.append({
             AlarmCode::BankDataStale,
             AlarmSeverity::Warning,
@@ -73,7 +77,6 @@ QList<AlarmRecord> AlarmEngine::evaluate(
         });
     }
 
-    // Validate bank measurements.
     if (!qIsFinite(bank.voltageV) ||
         !qIsFinite(bank.currentA)) {
 
@@ -81,7 +84,8 @@ QList<AlarmRecord> AlarmEngine::evaluate(
             AlarmCode::InvalidBankMeasurement,
             AlarmSeverity::Critical,
             -1,
-            QStringLiteral("Invalid battery bank voltage or current measurement")
+            QStringLiteral(
+                "Invalid battery bank voltage or current measurement")
         });
     }
 

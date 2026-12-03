@@ -5,6 +5,8 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
+#include <cmath>
+#include <limits>
 
 TelemetryDatabase::TelemetryDatabase(QObject *parent, const QString &databasePath)
     : QObject(parent) {
@@ -61,35 +63,184 @@ bool TelemetryDatabase::initialize() {
     while (q.next()) if (q.value(1).toString() == QStringLiteral("data_source")) hasDataSource = true;
     if (!hasDataSource && !q.exec(QStringLiteral("ALTER TABLE telemetry ADD COLUMN data_source TEXT NOT NULL DEFAULT 'SIMULATOR'"))) { lastError_ = q.lastError().text(); return false; }
 
+    // Additive migration for independent channel validity and nullable
+    // authoritative values. Existing records and foreign keys are preserved.
+    const auto ensureColumn =
+        [this](const QString &table,
+               const QString &column,
+               const QString &definition) -> bool {
+
+            QSqlQuery info(db_);
+            if (!info.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table))) {
+                lastError_ = info.lastError().text();
+                return false;
+            }
+
+            bool found = false;
+            while (info.next()) {
+                if (info.value(1).toString() == column) {
+                    found = true;
+                    break;
+                }
+            }
+
+            if (found)
+                return true;
+
+            QSqlQuery alter(db_);
+            const QString sql =
+                QStringLiteral("ALTER TABLE %1 ADD COLUMN %2 %3")
+                    .arg(table, column, definition);
+
+            if (!alter.exec(sql)) {
+                lastError_ = alter.lastError().text();
+                return false;
+            }
+
+            return true;
+        };
+
+    // Bank-level measurements.
+    if (!ensureColumn("telemetry", "bank_voltage_valid",
+                      "INTEGER NOT NULL DEFAULT 1") ||
+        !ensureColumn("telemetry", "bank_current_valid",
+                      "INTEGER NOT NULL DEFAULT 1") ||
+        !ensureColumn("telemetry", "bank_soc_valid",
+                      "INTEGER NOT NULL DEFAULT 1") ||
+        !ensureColumn("telemetry", "bank_soh_valid",
+                      "INTEGER NOT NULL DEFAULT 1") ||
+        !ensureColumn("telemetry", "bank_voltage_value_v", "REAL") ||
+        !ensureColumn("telemetry", "bank_current_value_a", "REAL"))
+        return false;
+
+    // Individual battery measurements.
+    if (!ensureColumn("block_readings", "voltage_valid",
+                      "INTEGER NOT NULL DEFAULT 1") ||
+        !ensureColumn("block_readings", "temperature_valid",
+                      "INTEGER NOT NULL DEFAULT 1") ||
+        !ensureColumn("block_readings", "soc_valid",
+                      "INTEGER NOT NULL DEFAULT 1") ||
+        !ensureColumn("block_readings", "soh_valid",
+                      "INTEGER NOT NULL DEFAULT 1") ||
+        !ensureColumn("block_readings", "voltage_value_v", "REAL"))
+        return false;
+
     return true;
 }
 
-bool TelemetryDatabase::saveSnapshot(const QList<BatteryReading> &readings, const BankStatus &bank,
-                                     const QString &dataSource, const QString &quality, const QString &scenario, qint64 *snapshotId) {
-    if (!ready_) return false;
-    if (!db_.transaction()) { lastError_ = db_.lastError().text(); return false; }
+bool TelemetryDatabase::saveSnapshot(
+    const QList<BatteryReading> &readings,
+    const BankStatus &bank,
+    const QString &dataSource,
+    const QString &quality,
+    const QString &scenario,
+    qint64 *snapshotId) {
+
+    if (!ready_) {
+        lastError_ = QStringLiteral("Database unavailable");
+        return false;
+    }
+
+    const auto validPercent = [](bool flag, double value) {
+        return flag && std::isfinite(value) &&
+               value >= 0.0 && value <= 100.0;
+    };
+
+    const bool bankVoltageOk =
+        bank.voltageValid && std::isfinite(bank.voltageV);
+    const bool bankCurrentOk =
+        bank.currentValid && std::isfinite(bank.currentA);
+    const bool bankSocOk = validPercent(bank.socValid, bank.socPct);
+    const bool bankSohOk = validPercent(bank.sohValid, bank.sohPct);
+
+    if (!db_.transaction()) {
+        lastError_ = db_.lastError().text();
+        return false;
+    }
+
     QSqlQuery q(db_);
-    q.prepare(QStringLiteral("INSERT INTO telemetry(timestamp_utc,data_source,bank_voltage_v,bank_current_a,soc_pct,soh_pct,mode,system_state,data_quality,scenario_label) VALUES(?,?,?,?,?,?,?,?,?,?)"));
+    q.prepare(QStringLiteral(
+        "INSERT INTO telemetry("
+        "timestamp_utc,data_source,bank_voltage_v,bank_current_a,"
+        "soc_pct,soh_pct,mode,system_state,data_quality,scenario_label,"
+        "bank_voltage_valid,bank_current_valid,bank_soc_valid,bank_soh_valid,"
+        "bank_voltage_value_v,bank_current_value_a"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+
     q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     q.addBindValue(dataSource);
-    q.addBindValue(bank.voltageV);
-    q.addBindValue(bank.currentA);
-    q.addBindValue(bank.socPct);
-    q.addBindValue(bank.sohPct);
+
+    // Legacy NOT NULL columns retain placeholders; validity and nullable
+    // value columns are authoritative for new records.
+    q.addBindValue(bankVoltageOk ? bank.voltageV : 0.0);
+    q.addBindValue(bankCurrentOk ? bank.currentA : 0.0);
+    q.addBindValue(bankSocOk ? QVariant(bank.socPct) : QVariant());
+    q.addBindValue(bankSohOk ? QVariant(bank.sohPct) : QVariant());
     q.addBindValue(bank.mode);
     q.addBindValue(bank.systemState);
     q.addBindValue(quality);
     q.addBindValue(scenario);
-    if (!q.exec()) { lastError_ = q.lastError().text(); db_.rollback(); return false; }
-    const qint64 id = q.lastInsertId().toLongLong();
-    QSqlQuery b(db_); b.prepare(QStringLiteral("INSERT INTO block_readings(telemetry_id,block_id,voltage_v,temperature_c,soc_pct,soh_pct,sensor_valid) VALUES(?,?,?,?,?,?,?)"));
-    for (const auto &r : readings) {
-        b.bindValue(0, id); b.bindValue(1, r.id); b.bindValue(2, r.voltageV); b.bindValue(3, r.temperatureC);
-        b.bindValue(4, r.socPct); b.bindValue(5, r.sohPct); b.bindValue(6, r.sensorValid ? 1 : 0);
-        if (!b.exec()) { lastError_ = b.lastError().text(); db_.rollback(); return false; }
+
+    q.addBindValue(bankVoltageOk ? 1 : 0);
+    q.addBindValue(bankCurrentOk ? 1 : 0);
+    q.addBindValue(bankSocOk ? 1 : 0);
+    q.addBindValue(bankSohOk ? 1 : 0);
+    q.addBindValue(bankVoltageOk ? QVariant(bank.voltageV) : QVariant());
+    q.addBindValue(bankCurrentOk ? QVariant(bank.currentA) : QVariant());
+
+    if (!q.exec()) {
+        lastError_ = q.lastError().text();
+        db_.rollback();
+        return false;
     }
-    if (!db_.commit()) { lastError_ = db_.lastError().text(); db_.rollback(); return false; }
-    if (snapshotId) *snapshotId = id;
+
+    const qint64 id = q.lastInsertId().toLongLong();
+
+    QSqlQuery b(db_);
+    b.prepare(QStringLiteral(
+        "INSERT INTO block_readings("
+        "telemetry_id,block_id,voltage_v,temperature_c,soc_pct,soh_pct,"
+        "sensor_valid,voltage_valid,temperature_valid,soc_valid,soh_valid,"
+        "voltage_value_v"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"));
+
+    for (const auto &r : readings) {
+        const bool voltageOk =
+            r.voltageValid && std::isfinite(r.voltageV);
+        const bool temperatureOk =
+            r.temperatureValid && std::isfinite(r.temperatureC);
+        const bool socOk = validPercent(r.socValid, r.socPct);
+        const bool sohOk = validPercent(r.sohValid, r.sohPct);
+
+        b.bindValue(0, id);
+        b.bindValue(1, r.id);
+        b.bindValue(2, voltageOk ? r.voltageV : 0.0);
+        b.bindValue(3, temperatureOk ? QVariant(r.temperatureC) : QVariant());
+        b.bindValue(4, socOk ? QVariant(r.socPct) : QVariant());
+        b.bindValue(5, sohOk ? QVariant(r.sohPct) : QVariant());
+        b.bindValue(6, r.sensorValid ? 1 : 0);
+        b.bindValue(7, voltageOk ? 1 : 0);
+        b.bindValue(8, temperatureOk ? 1 : 0);
+        b.bindValue(9, socOk ? 1 : 0);
+        b.bindValue(10, sohOk ? 1 : 0);
+        b.bindValue(11, voltageOk ? QVariant(r.voltageV) : QVariant());
+
+        if (!b.exec()) {
+            lastError_ = b.lastError().text();
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        lastError_ = db_.lastError().text();
+        db_.rollback();
+        return false;
+    }
+
+    if (snapshotId)
+        *snapshotId = id;
+
     lastError_.clear();
     return true;
 }
@@ -186,13 +337,17 @@ QList<HistoricalEvent> TelemetryDatabase::queryEvents(
     return rows;
 }
 
-QList<HistoricalReading> TelemetryDatabase::queryHistory(const QDateTime &startUtc,
-                                                         const QDateTime &endUtc,
-                                                         int batteryId) {
+QList<HistoricalReading> TelemetryDatabase::queryHistory(
+    const QDateTime &startUtc,
+    const QDateTime &endUtc,
+    int batteryId) {
+
     QList<HistoricalReading> rows;
+
     if (!ready_ || !startUtc.isValid() || !endUtc.isValid() ||
         startUtc > endUtc || batteryId < 0 || batteryId > 4) {
-        lastError_ = QStringLiteral("Invalid history range, battery ID or database unavailable");
+        lastError_ = QStringLiteral(
+            "Invalid history range, battery ID or database unavailable");
         return rows;
     }
 
@@ -200,39 +355,96 @@ QList<HistoricalReading> TelemetryDatabase::queryHistory(const QDateTime &startU
 
     QSqlQuery q(db_);
     q.prepare(QStringLiteral(
-        "SELECT t.timestamp_utc,t.data_source,t.bank_voltage_v,t.bank_current_a,t.soc_pct,t.soh_pct,"
-        "b.block_id,b.voltage_v,b.temperature_c,b.soc_pct,b.soh_pct,b.sensor_valid "
-        "FROM telemetry t LEFT JOIN block_readings b ON b.telemetry_id=t.id "
+        "SELECT "
+        "t.timestamp_utc,t.data_source,"
+        "CASE WHEN t.bank_voltage_valid=1 "
+        "THEN COALESCE(t.bank_voltage_value_v,t.bank_voltage_v) END,"
+        "CASE WHEN t.bank_current_valid=1 "
+        "THEN COALESCE(t.bank_current_value_a,t.bank_current_a) END,"
+        "CASE WHEN t.bank_soc_valid=1 THEN t.soc_pct END,"
+        "CASE WHEN t.bank_soh_valid=1 THEN t.soh_pct END,"
+        "b.block_id,"
+        "CASE WHEN b.voltage_valid=1 "
+        "THEN COALESCE(b.voltage_value_v,b.voltage_v) END,"
+        "CASE WHEN b.temperature_valid=1 THEN b.temperature_c END,"
+        "CASE WHEN b.soc_valid=1 THEN b.soc_pct END,"
+        "CASE WHEN b.soh_valid=1 THEN b.soh_pct END,"
+        "b.sensor_valid,"
+        "t.bank_voltage_valid,t.bank_current_valid,"
+        "t.bank_soc_valid,t.bank_soh_valid,"
+        "b.voltage_valid,b.temperature_valid,b.soc_valid,b.soh_valid "
+        "FROM telemetry t "
+        "LEFT JOIN block_readings b ON b.telemetry_id=t.id "
         "AND (?<>0 AND b.block_id=?) "
         "WHERE t.timestamp_utc>=? AND t.timestamp_utc<=? "
         "ORDER BY t.timestamp_utc ASC"));
+
     q.addBindValue(batteryId);
     q.addBindValue(batteryId);
     q.addBindValue(startUtc.toUTC().toString(Qt::ISODateWithMs));
     q.addBindValue(endUtc.toUTC().toString(Qt::ISODateWithMs));
+
     if (!q.exec()) {
         lastError_ = q.lastError().text();
         return rows;
     }
 
+    const double invalidValue =
+        std::numeric_limits<double>::quiet_NaN();
+
     while (q.next()) {
         HistoricalReading r;
-        r.timestampUtc = QDateTime::fromString(q.value(0).toString(), Qt::ISODateWithMs);
-        if (!r.timestampUtc.isValid())
-            r.timestampUtc = QDateTime::fromString(q.value(0).toString(), Qt::ISODate).toUTC();
+
+        r.timestampUtc =
+            QDateTime::fromString(q.value(0).toString(), Qt::ISODateWithMs);
+        if (!r.timestampUtc.isValid()) {
+            r.timestampUtc =
+                QDateTime::fromString(q.value(0).toString(), Qt::ISODate).toUTC();
+        }
+
         r.dataSource = q.value(1).toString();
-        r.bankVoltageV = q.value(2).toDouble();
-        r.bankCurrentA = q.value(3).toDouble();
-        r.bankSocPct = q.value(4).toDouble();
-        r.bankSohPct = q.value(5).toDouble();
+
+        r.bankVoltageValid = q.value(12).toInt() != 0;
+        r.bankCurrentValid = q.value(13).toInt() != 0;
+        r.bankSocValid = q.value(14).toInt() != 0;
+        r.bankSohValid = q.value(15).toInt() != 0;
+
+        r.bankVoltageV =
+            r.bankVoltageValid ? q.value(2).toDouble() : invalidValue;
+        r.bankCurrentA =
+            r.bankCurrentValid ? q.value(3).toDouble() : invalidValue;
+        r.bankSocPct =
+            r.bankSocValid ? q.value(4).toDouble() : invalidValue;
+        r.bankSohPct =
+            r.bankSohValid ? q.value(5).toDouble() : invalidValue;
+
         r.batteryId = q.value(6).isNull() ? 0 : q.value(6).toInt();
-        r.batteryVoltageV = q.value(7).toDouble();
-        r.batteryTemperatureC = q.value(8).toDouble();
-        r.batterySocPct = q.value(9).toDouble();
-        r.batterySohPct = q.value(10).toDouble();
-        r.sensorValid = q.value(11).toInt() != 0;
+
+        r.batteryVoltageValid =
+            r.batteryId != 0 && q.value(16).toInt() != 0;
+        r.batteryTemperatureValid =
+            r.batteryId != 0 && q.value(17).toInt() != 0;
+        r.batterySocValid =
+            r.batteryId != 0 && q.value(18).toInt() != 0;
+        r.batterySohValid =
+            r.batteryId != 0 && q.value(19).toInt() != 0;
+
+        r.batteryVoltageV =
+            r.batteryVoltageValid ? q.value(7).toDouble() : invalidValue;
+        r.batteryTemperatureC =
+            r.batteryTemperatureValid ? q.value(8).toDouble() : invalidValue;
+        r.batterySocPct =
+            r.batterySocValid ? q.value(9).toDouble() : invalidValue;
+        r.batterySohPct =
+            r.batterySohValid ? q.value(10).toDouble() : invalidValue;
+
+        r.sensorValid =
+            r.batteryId != 0 && !q.value(11).isNull() &&
+            q.value(11).toInt() != 0;
+
         rows.push_back(r);
     }
+
     return rows;
 }
 

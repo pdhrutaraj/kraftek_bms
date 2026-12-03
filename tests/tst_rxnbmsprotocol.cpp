@@ -157,8 +157,9 @@ class RxnBmsProtocolTest : public QObject {
 private slots:
     void testReadCommandEncoding();
     void testSuccessfulReadResponse();
+    void testOneByteRegisterResponseFraming();
     void testErrorAcknowledgements();
-    void testChecksumMismatch();
+    void testTrailingByteIsNotValidated();
     void testIncompleteResponseTimeout();
     void testNoResponseTimeout();
     void testImmediateReadTransportError();
@@ -179,8 +180,13 @@ private slots:
 void RxnBmsProtocolTest::testReadCommandEncoding() {
     QCOMPARE(
         RxnBmsProtocol::makeReadCommand(
-            RxnBmsProtocol::Bank::RealTime, 0x1234),
-        QByteArray::fromHex("2012340000000055"));
+            RxnBmsProtocol::Bank::RealTime, 0x13),
+        QByteArray::fromHex("3013000000000055"));
+
+    // Real-time register addresses are one byte in the physical profile.
+    QVERIFY(
+        RxnBmsProtocol::makeReadCommand(
+            RxnBmsProtocol::Bank::RealTime, 0x1234).isEmpty());
 
     QCOMPARE(
         RxnBmsProtocol::makeReadCommand(
@@ -216,8 +222,25 @@ void RxnBmsProtocolTest::testSuccessfulReadResponse() {
              static_cast<int>(RxnBmsProtocol::Ack::Success));
 
     QCOMPARE(transport->writtenData,
-             QByteArray::fromHex("20000f0000000055"));
+             QByteArray::fromHex("300f000000000055"));
     QCOMPARE(transport->clearInputCalls, 1);
+}
+
+
+void RxnBmsProtocolTest::testOneByteRegisterResponseFraming() {
+    auto fake = std::make_unique<FakeRxnBmsTransport>();
+
+    // ACK + one data byte + two trailing bytes.
+    fake->setResponse(QByteArray::fromHex("0102aabb"));
+
+    RxnBmsProtocol protocol(std::move(fake));
+    QVERIFY(protocol.open(QStringLiteral("fake-rxn")));
+
+    const auto result = protocol.readRealTimeRegister(20, 1);
+
+    QVERIFY2(result.ok, qPrintable(result.error));
+    QCOMPARE(result.data, QByteArray::fromHex("02"));
+    QCOMPARE(result.rawResponse, QByteArray::fromHex("0102aabb"));
 }
 
 
@@ -232,7 +255,7 @@ void RxnBmsProtocolTest::testErrorAcknowledgements() {
         // don't-care byte, checksum.
         QByteArray response;
         response.append(static_cast<char>(ack));
-        response.append(char(0x20)); // RTD read command
+        response.append(char(0x30)); // Physical RXN read command
         response.append(char(0x00)); // Address MSB
         response.append(char(0x0f)); // Address LSB: register 15
         response.append(char(0x00));
@@ -254,7 +277,7 @@ void RxnBmsProtocolTest::testErrorAcknowledgements() {
 }
 
 
-void RxnBmsProtocolTest::testChecksumMismatch() {
+void RxnBmsProtocolTest::testTrailingByteIsNotValidated() {
     auto fake = std::make_unique<FakeRxnBmsTransport>();
     fake->setResponse(QByteArray::fromHex("01123456"));
 
@@ -263,12 +286,11 @@ void RxnBmsProtocolTest::testChecksumMismatch() {
 
     const auto result = protocol.readRealTimeRegister(15, 2);
 
-    QVERIFY(!result.ok);
+    QVERIFY2(result.ok, qPrintable(result.error));
+    QCOMPARE(result.data, QByteArray::fromHex("1234"));
+    QCOMPARE(result.rawResponse, QByteArray::fromHex("01123456"));
     QCOMPARE(static_cast<int>(result.ack),
-             static_cast<int>(RxnBmsProtocol::Ack::ChecksumError));
-
-    QVERIFY(result.error.contains(
-        QStringLiteral("Checksum byte mismatch")));
+             static_cast<int>(RxnBmsProtocol::Ack::Success));
 }
 
 
@@ -530,8 +552,8 @@ void RxnBmsProtocolTest::testMultipleRegisterReads() {
     QCOMPARE(
         transport->writtenData,
         QByteArray::fromHex(
-            "20000f0000000055"
-            "2000120000000055"));
+            "300f000000000055"
+            "3012000000000055"));
 
     QCOMPARE(transport->clearInputCalls, 2);
 }
@@ -566,7 +588,7 @@ void RxnBmsProtocolTest::testNackFrameDoesNotPoisonNextRead() {
 
     // First transaction: complete eight-byte NACK response.
     transport->setResponse(QByteArray::fromHex(
-        "1e20000f00000055"));
+        "1e300f0000000055"));
 
     // Second transaction: successful two-byte register response.
     transport->setResponse(QByteArray::fromHex(

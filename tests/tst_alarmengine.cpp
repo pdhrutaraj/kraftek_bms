@@ -40,6 +40,9 @@ private slots:
     void sameBatteryCanHaveMultipleAlarms();
     void customThresholdsAreApplied();
     void nonFiniteBankCurrentDetected();
+    void invalidTemperatureDoesNotHideUndervoltage();
+    void invalidVoltageDoesNotHideOvertemperature();
+    void invalidChannelFlagIsRespected();
 };
 
 void AlarmEngineTest::normalBankHasNoAlarms()
@@ -265,4 +268,47 @@ void AlarmEngineTest::nonFiniteBankCurrentDetected()
 QTEST_GUILESS_MAIN(AlarmEngineTest)
 
 #include "tst_alarmengine.moc"
+
+
+void AlarmEngineTest::invalidTemperatureDoesNotHideUndervoltage()
+{
+    AlarmEngine engine;
+
+    BatteryReading r = battery(1, 11.0, 25.0);
+    r.temperatureValid = false;
+
+    const auto alarms = engine.evaluate({r}, BankStatus{});
+
+    QCOMPARE(alarms.size(), 2);
+    QCOMPARE(alarms.at(0).code, AlarmCode::BatterySensorFault);
+    QCOMPARE(alarms.at(1).code, AlarmCode::BatteryUndervoltage);
+}
+
+void AlarmEngineTest::invalidVoltageDoesNotHideOvertemperature()
+{
+    AlarmEngine engine;
+
+    BatteryReading r = battery(2, 12.6, 47.0);
+    r.voltageValid = false;
+
+    const auto alarms = engine.evaluate({r}, BankStatus{});
+
+    QCOMPARE(alarms.size(), 2);
+    QCOMPARE(alarms.at(0).code, AlarmCode::BatterySensorFault);
+    QCOMPARE(alarms.at(1).code, AlarmCode::BatteryOvertemperature);
+}
+
+void AlarmEngineTest::invalidChannelFlagIsRespected()
+{
+    AlarmEngine engine;
+
+    BatteryReading r = battery(3, 10.0, 50.0);
+    r.voltageValid = false;
+    r.temperatureValid = false;
+
+    const auto alarms = engine.evaluate({r}, BankStatus{});
+
+    QCOMPARE(alarms.size(), 1);
+    QCOMPARE(alarms.first().code, AlarmCode::BatterySensorFault);
+}
 

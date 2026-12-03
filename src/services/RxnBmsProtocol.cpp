@@ -10,7 +10,7 @@ class QtSerialRxnTransport final : public RxnBmsTransport {
 public:
     bool open(const QString &name, QString *error) override {
         serial_.setPortName(name);
-        serial_.setBaudRate(QSerialPort::Baud9600);
+        serial_.setBaudRate(QSerialPort::Baud115200);
         serial_.setDataBits(QSerialPort::Data8);
         serial_.setParity(QSerialPort::NoParity);
         serial_.setStopBits(QSerialPort::OneStop);
@@ -133,17 +133,31 @@ QString RxnBmsProtocol::portName() const {
 }
 
 QByteArray RxnBmsProtocol::makeReadCommand(Bank bank, quint16 address) {
-    // B0: RW=0 and BS[2:0] in bits 6..4. B1:B2 address MSB first.
+    QByteArray packet(8, char(0));
+
+    if (bank == Bank::RealTime) {
+        // Empirically verified physical RXN utility profile:
+        // 115200 baud, 8N1.
+        // TX: 30 REG 00 00 00 00 00 55
+        // The register address is a single byte.
+        if (address > 0xff) {
+            return {};
+        }
+
+        packet[0] = static_cast<char>(48); // Command byte 0x30
+        packet[1] = static_cast<char>(address & 0xff);
+        packet[7] = static_cast<char>(85); // Fixed request trailer
+        return packet;
+    }
+
+    // Preserve the documented encoding for non-real-time banks.
     const quint8 command =
         static_cast<quint8>((static_cast<quint8>(bank) & 0x07u) << 4u);
 
-    QByteArray packet(8, char(0));
     packet[0] = static_cast<char>(command);
     packet[1] = static_cast<char>((address >> 8) & 0xff);
     packet[2] = static_cast<char>(address & 0xff);
-
-    // B3:B4 are ignored dummy bytes for reads; B5:B6 are don't-care bytes.
-    packet[7] = static_cast<char>(ProtocolChecksumByte);
+    packet[7] = static_cast<char>(85);
 
     return packet;
 }
@@ -243,9 +257,24 @@ RxnBmsProtocol::Result RxnBmsProtocol::transactRead(
         return result;
     }
 
+    // The physical real-time profile has only been verified for
+    // one-byte and two-byte register values.
+    if (bank == Bank::RealTime
+        && (address > 0xff || dataBytes > 2)) {
+        result.error = QStringLiteral(
+            "Unverified real-time register address or response length");
+        return result;
+    }
+
     transport_->clearInput();
 
     const QByteArray request = makeReadCommand(bank, address);
+
+    if (request.size() != 8) {
+        result.error = QStringLiteral(
+            "Could not construct an 8-byte RXN read command");
+        return result;
+    }
 
     const qint64 accepted = transport_->write(request);
 
@@ -291,12 +320,20 @@ RxnBmsProtocol::Result RxnBmsProtocol::transactRead(
 
     result.ack = static_cast<Ack>(ackValue);
 
-    // Successful read: ACK + data bytes + checksum.
-    // Failed read: ACK + seven remaining bytes (fixed 8-byte response).
-    const int bodyBytes =
-        (ackValue == static_cast<quint8>(Ack::Success))
-            ? dataBytes + 1
-            : 7;
+    // Empirical physical RXN response:
+    // - 1-byte or 2-byte real-time value: ACK + 3 following bytes.
+    // - Zero-length read: ACK + one following byte.
+    // - Other banks retain the documented data-plus-trailer framing.
+    // NACK response: ACK + seven remaining bytes.
+    int bodyBytes = 7;
+
+    if (ackValue == static_cast<quint8>(Ack::Success)) {
+        if (bank == Bank::RealTime && dataBytes > 0) {
+            bodyBytes = 3;
+        } else {
+            bodyBytes = dataBytes + 1;
+        }
+    }
 
     QByteArray body;
 
@@ -316,21 +353,8 @@ RxnBmsProtocol::Result RxnBmsProtocol::transactRead(
         return result;
     }
 
-    const quint8 receivedChecksum =
-        static_cast<quint8>(body.at(body.size() - 1));
-
-    if (receivedChecksum != ProtocolChecksumByte) {
-        result.ack = Ack::ChecksumError;
-
-        result.error =
-            QStringLiteral(
-                "Checksum byte mismatch (received %1; protocol document "
-                "prints 85). Confirm vendor checksum definition.")
-                .arg(receivedChecksum);
-
-        return result;
-    }
-
+    // The physical RXN utility profile does not validate the
+    // trailing response bytes. Keep them in rawResponse for diagnostics.
     result.data = body.left(dataBytes);
     result.ok = true;
 

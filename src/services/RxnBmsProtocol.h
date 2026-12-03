@@ -76,8 +76,6 @@ private:
 
     std::unique_ptr<RxnBmsTransport> transport_;
 
-    int timeoutMs_ = 50;
-
-    // Current implementation assumption; vendor confirmation is pending.
-    static constexpr quint8 ProtocolChecksumByte = 85;
+    // Empirical RXN utility profile uses a 300 ms response timeout.
+    int timeoutMs_ = 300;
 };

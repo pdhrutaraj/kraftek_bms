@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QFileInfo>
+#include <cmath>
 
 #include "services/TelemetryDatabase.h"
 
@@ -42,6 +43,7 @@ private slots:
     void databaseInitializes();
     void savesAndReadsBankSnapshot();
     void readsIndividualBatteryHistory();
+    void savesAndReadsPartialSnapshot();
     void savesSnapshotWithoutBlockReadings();
     void failedBlockInsertRollsBackSnapshot();
     void savesDiagnosticForExistingSnapshot();
@@ -143,6 +145,81 @@ void TelemetryDatabaseTest::readsIndividualBatteryHistory()
     QCOMPARE(row.batterySocPct, 92.0);
     QCOMPARE(row.batterySohPct, 99.0);
     QVERIFY(row.sensorValid);
+}
+
+void TelemetryDatabaseTest::savesAndReadsPartialSnapshot()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    TelemetryDatabase database(
+        nullptr, tempDir.filePath("partial_snapshot.sqlite3"));
+
+    QVERIFY2(database.isReady(), qPrintable(database.lastError()));
+
+    QList<BatteryReading> readings = sampleReadings();
+
+    // Battery 2: voltage and SoC unavailable; temperature and SoH valid.
+    readings[1].voltageValid = false;
+    readings[1].socValid = false;
+
+    BankStatus bank = sampleBank();
+
+    // Bank: voltage and SoC unavailable; current and SoH valid.
+    bank.voltageValid = false;
+    bank.socValid = false;
+
+    qint64 snapshotId = -1;
+
+    QVERIFY2(database.saveSnapshot(
+                 readings,
+                 bank,
+                 QStringLiteral("RXN"),
+                 QStringLiteral("DEGRADED"),
+                 QStringLiteral("Partial persistence test"),
+                 &snapshotId),
+             qPrintable(database.lastError()));
+
+    QVERIFY(snapshotId > 0);
+
+    const QDateTime start = QDateTime::currentDateTimeUtc().addSecs(-10);
+    const QDateTime end = QDateTime::currentDateTimeUtc().addSecs(10);
+
+    const QList<HistoricalReading> bankHistory =
+        database.queryHistory(start, end, 0);
+
+    QCOMPARE(bankHistory.size(), 1);
+
+    const HistoricalReading &bankRow = bankHistory.first();
+
+    QVERIFY(!bankRow.bankVoltageValid);
+    QVERIFY(bankRow.bankCurrentValid);
+    QVERIFY(!bankRow.bankSocValid);
+    QVERIFY(bankRow.bankSohValid);
+
+    QVERIFY(std::isnan(bankRow.bankVoltageV));
+    QCOMPARE(bankRow.bankCurrentA, 25.0);
+    QVERIFY(std::isnan(bankRow.bankSocPct));
+    QCOMPARE(bankRow.bankSohPct, 98.0);
+
+    const QList<HistoricalReading> batteryHistory =
+        database.queryHistory(start, end, 2);
+
+    QCOMPARE(batteryHistory.size(), 1);
+
+    const HistoricalReading &batteryRow = batteryHistory.first();
+
+    QCOMPARE(batteryRow.batteryId, 2);
+
+    QVERIFY(!batteryRow.batteryVoltageValid);
+    QVERIFY(batteryRow.batteryTemperatureValid);
+    QVERIFY(!batteryRow.batterySocValid);
+    QVERIFY(batteryRow.batterySohValid);
+
+    QVERIFY(std::isnan(batteryRow.batteryVoltageV));
+    QCOMPARE(batteryRow.batteryTemperatureC, 27.0);
+    QVERIFY(std::isnan(batteryRow.batterySocPct));
+    QCOMPARE(batteryRow.batterySohPct, 99.0);
 }
 
 void TelemetryDatabaseTest::savesSnapshotWithoutBlockReadings()

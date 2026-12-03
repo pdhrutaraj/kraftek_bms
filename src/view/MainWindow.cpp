@@ -51,6 +51,7 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <limits>
 
 class TrendWidget final : public QWidget {
 public:
@@ -65,44 +66,118 @@ public:
     }
 protected:
     void paintEvent(QPaintEvent *) override {
-        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
         p.fillRect(rect(), QColor("#111b25"));
+
         const QRectF area = rect().adjusted(52, 28, -18, -34);
+
         p.setPen(QColor("#9db0bf"));
-        p.drawText(QRectF(12, 4, width()-24, 20), Qt::AlignLeft|Qt::AlignVCenter,
-                   title_.isEmpty() ? QStringLiteral("Historical trend") : title_);
-        if (points_.isEmpty()) {
+        p.drawText(QRectF(12, 4, width()-24, 20),
+                   Qt::AlignLeft | Qt::AlignVCenter,
+                   title_.isEmpty()
+                       ? QStringLiteral("Historical trend")
+                       : title_);
+
+        QVector<QPointF> validPoints;
+        for (const QPointF &pt : points_) {
+            if (qIsFinite(pt.x()) && qIsFinite(pt.y()))
+                validPoints.append(pt);
+        }
+
+        if (validPoints.isEmpty()) {
             p.setPen(QColor("#8ea1b1"));
-            p.drawText(area, Qt::AlignCenter, QStringLiteral("No historical samples in selected time range"));
+            p.drawText(area, Qt::AlignCenter,
+                       QStringLiteral("No valid historical samples in selected time range"));
             return;
         }
-        double minX=points_.first().x(), maxX=points_.last().x();
-        double minY=points_.first().y(), maxY=minY;
-        for (const QPointF &pt : points_) { minY=qMin(minY,pt.y()); maxY=qMax(maxY,pt.y()); }
-        if (maxX <= minX) maxX=minX+1.0;
-        if (qFuzzyCompare(minY, maxY)) { minY-=1.0; maxY+=1.0; }
-        const double pad=(maxY-minY)*0.10; minY-=pad; maxY+=pad;
+
+        double minX = validPoints.first().x();
+        double maxX = minX;
+        double minY = validPoints.first().y();
+        double maxY = minY;
+
+        for (const QPointF &pt : validPoints) {
+            minX = qMin(minX, pt.x());
+            maxX = qMax(maxX, pt.x());
+            minY = qMin(minY, pt.y());
+            maxY = qMax(maxY, pt.y());
+        }
+
+        if (maxX <= minX)
+            maxX = minX + 1.0;
+
+        if (qFuzzyCompare(minY, maxY)) {
+            minY -= 1.0;
+            maxY += 1.0;
+        }
+
+        const double pad = (maxY - minY) * 0.10;
+        minY -= pad;
+        maxY += pad;
+
         p.setPen(QPen(QColor("#2b3d4b"), 1, Qt::DashLine));
-        for (int i=0;i<5;++i) {
-            const qreal y=area.top()+area.height()*i/4.0;
-            p.drawLine(QPointF(area.left(),y), QPointF(area.right(),y));
-            const double value=maxY-(maxY-minY)*i/4.0;
+
+        for (int i = 0; i < 5; ++i) {
+            const qreal y = area.top() + area.height() * i / 4.0;
+
+            p.drawLine(QPointF(area.left(), y),
+                       QPointF(area.right(), y));
+
+            const double value = maxY - (maxY - minY) * i / 4.0;
+
             p.setPen(QColor("#91a5b5"));
-            p.drawText(QRectF(2,y-8,44,16),Qt::AlignRight|Qt::AlignVCenter,QString::number(value,'f',1));
-            p.setPen(QPen(QColor("#2b3d4b"),1,Qt::DashLine));
+            p.drawText(QRectF(2, y-8, 44, 16),
+                       Qt::AlignRight | Qt::AlignVCenter,
+                       QString::number(value, 'f', 1));
+
+            p.setPen(QPen(QColor("#2b3d4b"), 1, Qt::DashLine));
         }
+
         QPainterPath path;
-        for (int i=0;i<points_.size();++i) {
-            const QPointF &pt=points_.at(i);
-            const qreal x=area.left()+(pt.x()-minX)/(maxX-minX)*area.width();
-            const qreal y=area.bottom()-(pt.y()-minY)/(maxY-minY)*area.height();
-            if (i==0) path.moveTo(x,y); else path.lineTo(x,y);
+        bool segmentOpen = false;
+
+        for (const QPointF &pt : points_) {
+            // A non-finite point marks a gap in the historical data.
+            if (!qIsFinite(pt.x()) || !qIsFinite(pt.y())) {
+                segmentOpen = false;
+                continue;
+            }
+
+            const qreal x =
+                area.left() + (pt.x() - minX) / (maxX - minX)
+                              * area.width();
+
+            const qreal y =
+                area.bottom() - (pt.y() - minY) / (maxY - minY)
+                                * area.height();
+
+            if (!segmentOpen) {
+                path.moveTo(x, y);
+                segmentOpen = true;
+            } else {
+                path.lineTo(x, y);
+            }
         }
-        p.setPen(QPen(QColor("#45d6bd"),2.4)); p.drawPath(path);
+
+        p.setPen(QPen(QColor("#45d6bd"), 2.4));
+        p.drawPath(path);
+
         p.setPen(QColor("#8ea1b1"));
-        p.drawText(QRectF(area.left(),area.bottom()+5,area.width(),18),Qt::AlignLeft|Qt::AlignVCenter,startLabel_);
-        p.drawText(QRectF(area.left(),area.bottom()+5,area.width(),18),Qt::AlignRight|Qt::AlignVCenter,endLabel_);
-        p.drawText(QRectF(4,area.top(),18,area.height()),Qt::AlignCenter,unit_);
+        p.drawText(
+            QRectF(area.left(), area.bottom()+5, area.width(), 18),
+            Qt::AlignLeft | Qt::AlignVCenter,
+            startLabel_);
+
+        p.drawText(
+            QRectF(area.left(), area.bottom()+5, area.width(), 18),
+            Qt::AlignRight | Qt::AlignVCenter,
+            endLabel_);
+
+        p.drawText(
+            QRectF(4, area.top(), 18, area.height()),
+            Qt::AlignCenter,
+            unit_);
     }
 private:
     QVector<QPointF> points_;
@@ -462,7 +537,7 @@ connect(shutdownButton, &QPushButton::clicked,
             for (int i=0; i<4; ++i) {
                 if (!batterySoh_[i] || !batterySohBars_[i]) continue;
                 const auto rs = model_->readings();
-                if (i >= rs.size() || !rs.at(i).sensorValid || !qIsFinite(rs.at(i).sohPct) || rs.at(i).sohPct < 0 || rs.at(i).sohPct > 100) {
+                if (i >= rs.size() || !rs.at(i).sohValid || !qIsFinite(rs.at(i).sohPct) || rs.at(i).sohPct < 0 || rs.at(i).sohPct > 100) {
                     batterySoh_[i]->setText(QStringLiteral("N/A")); batterySohBars_[i]->setValue(0); batterySohBars_[i]->setEnabled(false);
                 } else {
                     batterySoh_[i]->setText(QStringLiteral("%1%").arg(rs.at(i).sohPct,0,'f',1));
@@ -528,7 +603,12 @@ QWidget *MainWindow::makeBatteryCard(int index, QLabel **voltage, QLabel **tempe
     auto *stats = new QGridLayout; stats->setHorizontalSpacing(8); stats->setVerticalSpacing(4);
     auto *tempTitle=label("TEMP", "microLabel"); auto *socTitle=label("SOC", "microLabel"); auto *sohTitle=label("SOH", "microLabel");
     stats->addWidget(tempTitle,0,0); stats->addWidget(socTitle,0,1); stats->addWidget(sohTitle,0,2);
-    *temperature=label("27.0 °C","batteryStatValue"); *stateOfCharge=label("92%","batteryStatValue"); *stateOfHealth=label("97%","batteryStatValue");
+    *temperature=label("27.0 °C","batteryStatValue");
+    (*temperature)->setObjectName("batteryTemperature");
+    *stateOfCharge=label("92%","batteryStatValue");
+    (*stateOfCharge)->setObjectName("batterySoc");
+    *stateOfHealth=label("97%","batteryStatValue");
+    (*stateOfHealth)->setObjectName("batterySoh");
     stats->addWidget(*temperature,1,0); stats->addWidget(*stateOfCharge,1,1); stats->addWidget(*stateOfHealth,1,2);
     l->addLayout(stats);
     *socBar = new QProgressBar; (*socBar)->setObjectName("socBar"); (*socBar)->setRange(0,100); (*socBar)->setValue(92); (*socBar)->setTextVisible(false); (*socBar)->setFixedHeight(6); l->addWidget(*socBar);
@@ -909,39 +989,280 @@ QWidget *MainWindow::makeTrendPage() {
 }
 
 void MainWindow::loadHistory() {
-    if (!historyStart_ || !historyEnd_ || !historyChart_ || !controller_) return;
-    const QDateTime start=historyStart_->dateTime().toUTC();
-    const QDateTime end=historyEnd_->dateTime().toUTC();
-    if (end < start) { historySummary_->setText("End time must be after start time."); return; }
-    const int batteryId=historyScope_->currentIndex();
-    const auto records=controller_->queryHistory(start,end,batteryId);
-    QVector<QPointF> points;
-    QString metric=historyMetric_->currentText(); QString unit; double lastDrain=0.0; double lastResistance=0.0; bool drainValid=false; bool resistanceValid=false;
-    for (int i=0;i<records.size();++i) {
-        const auto &r=records.at(i); double y=0.0; bool valid=true;
-        if (metric=="Voltage") { y=batteryId==0?r.bankVoltageV:r.batteryVoltageV; unit="V"; }
-        else if (metric=="State of Charge") { y=batteryId==0?r.bankSocPct:r.batterySocPct; unit="%"; }
-        else if (metric=="State of Health") { y=batteryId==0?r.bankSohPct:r.batterySohPct; unit="%"; }
-        else if (metric=="Current") { y=r.bankCurrentA; unit="A"; }
-        else if (metric=="Temperature") { if (batteryId==0) { valid=false; } else { y=r.batteryTemperatureC; } unit="°C"; }
-        else if (metric=="Drain Rate") {
-            unit="% SoC/h"; valid=false;
-            if (i>0) { const auto &prev=records.at(i-1); const qint64 ms=prev.timestampUtc.msecsTo(r.timestampUtc); const double prevSoc=batteryId==0?prev.bankSocPct:prev.batterySocPct; const double soc=batteryId==0?r.bankSocPct:r.batterySocPct;
-                if (ms>0) { y=(prevSoc-soc)*3600000.0/ms; valid=true; lastDrain=y; drainValid=true; } }
-        } else if (metric=="Internal Resistance") {
-            unit="mΩ (estimate)"; valid=false;
-            if (i>0) { const auto &prev=records.at(i-1); const double di=qAbs(r.bankCurrentA-prev.bankCurrentA); const double dv=qAbs((batteryId==0?r.bankVoltageV:r.batteryVoltageV)-(batteryId==0?prev.bankVoltageV:prev.batteryVoltageV));
-                if (di>=2.0) { y=(dv/di)*1000.0; valid=true; lastResistance=y; resistanceValid=true; } }
-        }
-        if (batteryId > 0 && !r.sensorValid && metric != "Current") valid=false;
-        if (valid && qIsFinite(y)) points.append(QPointF(r.timestampUtc.toMSecsSinceEpoch(),y));
+    if (!historyStart_ || !historyEnd_ ||
+        !historyChart_ || !controller_)
+        return;
+
+    const QDateTime start = historyStart_->dateTime().toUTC();
+    const QDateTime end = historyEnd_->dateTime().toUTC();
+
+    if (end < start) {
+        historySummary_->setText(
+            "End time must be after start time.");
+        return;
     }
-    const QString scope=batteryId==0?QStringLiteral("Bank"):QStringLiteral("Battery %1").arg(batteryId);
-    historyChart_->setData(points,scope+QStringLiteral(" · ")+metric,unit,start.toLocalTime().toString("MM-dd HH:mm"),end.toLocalTime().toString("MM-dd HH:mm"));
-    QString summary=QStringLiteral("%1 sample(s) in selected range · %2 · %3").arg(points.size()).arg(scope,metric);
-    if (metric=="Drain Rate") summary+=drainValid?QStringLiteral(" · latest derived drain rate %1 %2").arg(lastDrain,0,'f',3).arg(unit):QStringLiteral(" · insufficient SoC change/history to estimate drain rate");
-    if (metric=="Internal Resistance") summary+=resistanceValid?QStringLiteral(" · latest ΔV/ΔI estimate %1 %2").arg(lastResistance,0,'f',2).arg(unit):QStringLiteral(" · insufficient current variation for ΔV/ΔI estimate");
-    if (metric=="Temperature" && batteryId==0) summary+=QStringLiteral(" · select an individual battery for temperature");
+
+    const int batteryId = historyScope_->currentIndex();
+    const auto records =
+        controller_->queryHistory(start, end, batteryId);
+
+    const double nan =
+        std::numeric_limits<double>::quiet_NaN();
+
+    QVector<QPointF> points;
+
+    const QString metric = historyMetric_->currentText();
+    QString unit;
+
+    double lastDrain = 0.0;
+    double lastResistance = 0.0;
+
+    bool drainValid = false;
+    bool resistanceValid = false;
+    bool previousWasValid = false;
+
+    int validSampleCount = 0;
+
+    for (int i = 0; i < records.size(); ++i) {
+        const auto &r = records.at(i);
+
+        double y = nan;
+        bool valid = false;
+
+        if (metric == "Voltage") {
+            unit = "V";
+
+            if (batteryId == 0) {
+                valid = r.bankVoltageValid &&
+                        qIsFinite(r.bankVoltageV);
+                y = r.bankVoltageV;
+            } else {
+                valid = r.batteryVoltageValid &&
+                        qIsFinite(r.batteryVoltageV);
+                y = r.batteryVoltageV;
+            }
+        }
+        else if (metric == "State of Charge") {
+            unit = "%";
+
+            if (batteryId == 0) {
+                valid = r.bankSocValid &&
+                        qIsFinite(r.bankSocPct) &&
+                        r.bankSocPct >= 0.0 &&
+                        r.bankSocPct <= 100.0;
+                y = r.bankSocPct;
+            } else {
+                valid = r.batterySocValid &&
+                        qIsFinite(r.batterySocPct) &&
+                        r.batterySocPct >= 0.0 &&
+                        r.batterySocPct <= 100.0;
+                y = r.batterySocPct;
+            }
+        }
+        else if (metric == "State of Health") {
+            unit = "%";
+
+            if (batteryId == 0) {
+                valid = r.bankSohValid &&
+                        qIsFinite(r.bankSohPct) &&
+                        r.bankSohPct >= 0.0 &&
+                        r.bankSohPct <= 100.0;
+                y = r.bankSohPct;
+            } else {
+                valid = r.batterySohValid &&
+                        qIsFinite(r.batterySohPct) &&
+                        r.batterySohPct >= 0.0 &&
+                        r.batterySohPct <= 100.0;
+                y = r.batterySohPct;
+            }
+        }
+        else if (metric == "Current") {
+            unit = "A";
+            valid = r.bankCurrentValid &&
+                    qIsFinite(r.bankCurrentA);
+            y = r.bankCurrentA;
+        }
+        else if (metric == "Temperature") {
+            unit = "°C";
+
+            if (batteryId > 0) {
+                valid = r.batteryTemperatureValid &&
+                        qIsFinite(r.batteryTemperatureC);
+                y = r.batteryTemperatureC;
+            }
+        }
+        else if (metric == "Drain Rate") {
+            unit = "% SoC/h";
+
+            // Require two adjacent records with valid SoC.
+            if (i > 0) {
+                const auto &prev = records.at(i - 1);
+
+                double previousSoc = nan;
+                double currentSoc = nan;
+                bool previousSocValid = false;
+                bool currentSocValid = false;
+
+                if (batteryId == 0) {
+                    previousSoc = prev.bankSocPct;
+                    currentSoc = r.bankSocPct;
+
+                    previousSocValid =
+                        prev.bankSocValid &&
+                        qIsFinite(previousSoc) &&
+                        previousSoc >= 0.0 &&
+                        previousSoc <= 100.0;
+
+                    currentSocValid =
+                        r.bankSocValid &&
+                        qIsFinite(currentSoc) &&
+                        currentSoc >= 0.0 &&
+                        currentSoc <= 100.0;
+                } else {
+                    previousSoc = prev.batterySocPct;
+                    currentSoc = r.batterySocPct;
+
+                    previousSocValid =
+                        prev.batterySocValid &&
+                        qIsFinite(previousSoc) &&
+                        previousSoc >= 0.0 &&
+                        previousSoc <= 100.0;
+
+                    currentSocValid =
+                        r.batterySocValid &&
+                        qIsFinite(currentSoc) &&
+                        currentSoc >= 0.0 &&
+                        currentSoc <= 100.0;
+                }
+
+                const qint64 ms =
+                    prev.timestampUtc.msecsTo(r.timestampUtc);
+
+                if (previousSocValid && currentSocValid && ms > 0) {
+                    y = (previousSoc - currentSoc) *
+                        3600000.0 / static_cast<double>(ms);
+
+                    valid = qIsFinite(y);
+
+                    if (valid) {
+                        lastDrain = y;
+                        drainValid = true;
+                    }
+                }
+            }
+        }
+        else if (metric == "Internal Resistance") {
+            unit = "mΩ (estimate)";
+
+            // Current is bank-level; voltage follows selected scope.
+            if (i > 0) {
+                const auto &prev = records.at(i - 1);
+
+                const bool currentPairValid =
+                    prev.bankCurrentValid &&
+                    r.bankCurrentValid &&
+                    qIsFinite(prev.bankCurrentA) &&
+                    qIsFinite(r.bankCurrentA);
+
+                double previousVoltage = nan;
+                double currentVoltage = nan;
+                bool voltagePairValid = false;
+
+                if (batteryId == 0) {
+                    previousVoltage = prev.bankVoltageV;
+                    currentVoltage = r.bankVoltageV;
+
+                    voltagePairValid =
+                        prev.bankVoltageValid &&
+                        r.bankVoltageValid &&
+                        qIsFinite(previousVoltage) &&
+                        qIsFinite(currentVoltage);
+                } else {
+                    previousVoltage = prev.batteryVoltageV;
+                    currentVoltage = r.batteryVoltageV;
+
+                    voltagePairValid =
+                        prev.batteryVoltageValid &&
+                        r.batteryVoltageValid &&
+                        qIsFinite(previousVoltage) &&
+                        qIsFinite(currentVoltage);
+                }
+
+                if (currentPairValid && voltagePairValid) {
+                    const double di =
+                        qAbs(r.bankCurrentA - prev.bankCurrentA);
+
+                    const double dv =
+                        qAbs(currentVoltage - previousVoltage);
+
+                    if (di >= 2.0) {
+                        y = (dv / di) * 1000.0;
+                        valid = qIsFinite(y);
+
+                        if (valid) {
+                            lastResistance = y;
+                            resistanceValid = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (valid && qIsFinite(y)) {
+            points.append(QPointF(
+                r.timestampUtc.toMSecsSinceEpoch(), y));
+
+            ++validSampleCount;
+            previousWasValid = true;
+        } else {
+            // Preserve a gap so the chart never joins across invalid data.
+            if (previousWasValid) {
+                points.append(QPointF(
+                    r.timestampUtc.toMSecsSinceEpoch(), nan));
+            }
+
+            previousWasValid = false;
+        }
+    }
+
+    const QString scope =
+        batteryId == 0
+            ? QStringLiteral("Bank")
+            : QStringLiteral("Battery %1").arg(batteryId);
+
+    historyChart_->setData(
+        points,
+        scope + QStringLiteral(" · ") + metric,
+        unit,
+        start.toLocalTime().toString("MM-dd HH:mm"),
+        end.toLocalTime().toString("MM-dd HH:mm"));
+
+    QString summary =
+        QStringLiteral("%1 valid sample(s) in selected range · %2 · %3")
+            .arg(validSampleCount)
+            .arg(scope, metric);
+
+    if (metric == "Drain Rate") {
+        summary += drainValid
+            ? QStringLiteral(" · latest derived drain rate %1 %2")
+                  .arg(lastDrain, 0, 'f', 3).arg(unit)
+            : QStringLiteral(
+                  " · insufficient consecutive valid SoC samples");
+    }
+
+    if (metric == "Internal Resistance") {
+        summary += resistanceValid
+            ? QStringLiteral(" · latest ΔV/ΔI estimate %1 %2")
+                  .arg(lastResistance, 0, 'f', 2).arg(unit)
+            : QStringLiteral(
+                  " · insufficient valid voltage/current variation");
+    }
+
+    if (metric == "Temperature" && batteryId == 0) {
+        summary += QStringLiteral(
+            " · select an individual battery for temperature");
+    }
+
     historySummary_->setText(summary);
 }
 
@@ -2234,6 +2555,10 @@ void MainWindow::updateResponsiveLayout() {
 void MainWindow::updateMetrics(double voltageV, double currentA, double socPct, double sohPct,
                                const QString &systemState, bool dataFresh, const QString &mode) {
     const bool isSimulator = controller_ && controller_->sourceId() == QStringLiteral("SIMULATOR");
+    const bool bankVoltageOk = dataFresh && qIsFinite(voltageV);
+    const bool bankCurrentOk = dataFresh && qIsFinite(currentA);
+    const bool bankSocOk = dataFresh && qIsFinite(socPct) && socPct >= 0.0 && socPct <= 100.0;
+    const bool bankSohOk = dataFresh && qIsFinite(sohPct) && sohPct >= 0.0 && sohPct <= 100.0;
 
     if (systemStateValue_)
         systemStateValue_->setText(systemState);
@@ -2254,49 +2579,48 @@ void MainWindow::updateMetrics(double voltageV, double currentA, double socPct, 
         telemetryValue_->style()->polish(telemetryValue_);
     }
 
-    if (dataFresh) {
-        if (bankVoltageValue_) bankVoltageValue_->setText(QString::number(voltageV,'f',2));
-        if (currentValue_) currentValue_->setText(QString::number(currentA,'f',1));
-        if (socValue_) socValue_->setText(QString::number(qRound(socPct)));
-        if (sohValue_) sohValue_->setText(QString::number(qRound(sohPct)));
-        if (bankSohBar_) {
-            bankSohBar_->setValue(qBound(0,qRound(sohPct),100));
-            bankSohBar_->setEnabled(true);
-        }
-        bankSocHistory_.append(qBound(0.0, socPct, 100.0));
-        while (bankSocHistory_.size() > 60) bankSocHistory_.removeFirst();
-        if (bankSocGraph_) bankSocGraph_->setValues(bankSocHistory_);
+    if (bankVoltageValue_)
+        bankVoltageValue_->setText(bankVoltageOk ? QString::number(voltageV, 'f', 2) : QStringLiteral("N/A"));
+    if (currentValue_)
+        currentValue_->setText(bankCurrentOk ? QString::number(currentA, 'f', 1) : QStringLiteral("N/A"));
+    if (socValue_)
+        socValue_->setText(bankSocOk ? QString::number(qRound(socPct)) : QStringLiteral("N/A"));
+    if (sohValue_)
+        sohValue_->setText(bankSohOk ? QString::number(qRound(sohPct)) : QStringLiteral("N/A"));
 
-        if (chargeStatusValue_) {
+    if (bankSohBar_) {
+        bankSohBar_->setValue(bankSohOk ? qBound(0, qRound(sohPct), 100) : 0);
+        bankSohBar_->setEnabled(bankSohOk);
+    }
+
+    if (bankSocOk) {
+        bankSocHistory_.append(qBound(0.0, socPct, 100.0));
+        while (bankSocHistory_.size() > 60)
+            bankSocHistory_.removeFirst();
+    }
+    if (bankSocGraph_)
+        bankSocGraph_->setValues(bankSocHistory_);
+
+    if (chargeStatusValue_) {
+        if (bankCurrentOk) {
             const QString state = currentA > 1.0 ? QStringLiteral("CHARGING")
                 : currentA < -1.0 ? QStringLiteral("DISCHARGING")
                 : QStringLiteral("IDLE / FLOAT");
             chargeStatusValue_->setText(
-                QStringLiteral("%1 · %2 A").arg(state).arg(currentA,0,'f',1));
-        }
-    } else {
-        if (bankVoltageValue_) bankVoltageValue_->setText(QStringLiteral("N/A"));
-        if (currentValue_) currentValue_->setText(QStringLiteral("N/A"));
-        if (socValue_) socValue_->setText(QStringLiteral("N/A"));
-        if (sohValue_) sohValue_->setText(QStringLiteral("N/A"));
-        if (bankSohBar_) {
-            bankSohBar_->setValue(0);
-            bankSohBar_->setEnabled(false);
-        }
-        if (chargeStatusValue_)
+                QStringLiteral("%1 · %2 A").arg(state).arg(currentA, 0, 'f', 1));
+        } else {
             chargeStatusValue_->setText(QStringLiteral("CHARGE STATUS: UNAVAILABLE"));
+        }
     }
 
     const auto readings = model_->readings();
     for (int i = 0; i < 4; ++i) {
-        const bool hasReading = i < readings.size();
-        const bool valid = dataFresh && hasReading
-            && readings.at(i).sensorValid;
+        const bool hasReading = dataFresh && model_->hasReading(i + 1);
 
         if (batteryStatus_[i]) {
             QString statusText;
             QString statusStyle;
-            if (!dataFresh || !hasReading) {
+            if (!hasReading) {
                 statusText = QStringLiteral("● DATA UNAVAILABLE");
                 statusStyle = QStringLiteral("statusUnavailable");
             } else if (!readings.at(i).sensorValid) {
@@ -2312,7 +2636,7 @@ void MainWindow::updateMetrics(double voltageV, double currentA, double socPct, 
             batteryStatus_[i]->style()->polish(batteryStatus_[i]);
         }
 
-        if (!valid) {
+        if (!hasReading) {
             if (batteryVoltage_[i]) batteryVoltage_[i]->setText(QStringLiteral("N/A"));
             if (batteryTemperature_[i]) batteryTemperature_[i]->setText(QStringLiteral("N/A"));
             if (batterySoc_[i]) batterySoc_[i]->setText(QStringLiteral("N/A"));
@@ -2329,20 +2653,33 @@ void MainWindow::updateMetrics(double voltageV, double currentA, double socPct, 
         }
 
         const auto &r = readings.at(i);
-        if (batteryVoltage_[i]) batteryVoltage_[i]->setText(QString::number(r.voltageV,'f',2));
-        if (batteryTemperature_[i]) batteryTemperature_[i]->setText(QString::number(r.temperatureC,'f',1) + " °C");
-        if (batterySoc_[i]) batterySoc_[i]->setText(QString::number(qRound(r.socPct)) + "%");
+        const bool voltageOk = r.voltageValid && qIsFinite(r.voltageV);
+        const bool temperatureOk = r.temperatureValid && qIsFinite(r.temperatureC);
+        const bool socOk = r.socValid && qIsFinite(r.socPct)
+                           && r.socPct >= 0.0 && r.socPct <= 100.0;
+        const bool sohOk = r.sohValid && qIsFinite(r.sohPct)
+                           && r.sohPct >= 0.0 && r.sohPct <= 100.0;
+
+        if (batteryVoltage_[i])
+            batteryVoltage_[i]->setText(voltageOk
+                ? QString::number(r.voltageV, 'f', 2) : QStringLiteral("N/A"));
+        if (batteryTemperature_[i])
+            batteryTemperature_[i]->setText(temperatureOk
+                ? QString::number(r.temperatureC, 'f', 1) + QStringLiteral(" °C")
+                : QStringLiteral("N/A"));
+        if (batterySoc_[i])
+            batterySoc_[i]->setText(socOk
+                ? QString::number(qRound(r.socPct)) + "%" : QStringLiteral("N/A"));
         if (batterySocBars_[i]) {
-            batterySocBars_[i]->setValue(qBound(0,qRound(r.socPct),100));
-            batterySocBars_[i]->setEnabled(true);
+            batterySocBars_[i]->setValue(socOk ? qBound(0, qRound(r.socPct), 100) : 0);
+            batterySocBars_[i]->setEnabled(socOk);
         }
-        if (batterySoh_[i]) batterySoh_[i]->setText(
-            qIsFinite(r.sohPct) && r.sohPct >= 0.0 && r.sohPct <= 100.0
-                ? QString::number(r.sohPct,'f',1) + "%" : QStringLiteral("N/A"));
+        if (batterySoh_[i])
+            batterySoh_[i]->setText(sohOk
+                ? QString::number(r.sohPct, 'f', 1) + "%" : QStringLiteral("N/A"));
         if (batterySohBars_[i]) {
-            const bool sohValid = qIsFinite(r.sohPct) && r.sohPct >= 0.0 && r.sohPct <= 100.0;
-            batterySohBars_[i]->setValue(sohValid ? qBound(0,qRound(r.sohPct),100) : 0);
-            batterySohBars_[i]->setEnabled(sohValid);
+            batterySohBars_[i]->setValue(sohOk ? qBound(0, qRound(r.sohPct), 100) : 0);
+            batterySohBars_[i]->setEnabled(sohOk);
         }
     }
 
