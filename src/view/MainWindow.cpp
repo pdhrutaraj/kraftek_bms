@@ -2630,6 +2630,14 @@ void MainWindow::updateMetrics(double voltageV, double currentA, double socPct, 
         telemetryValue_->style()->polish(telemetryValue_);
     }
 
+    if (auto *classification = qobject_cast<QLabel *>(classificationLabel_)) {
+        classification->setText(isSimulator
+            ? QStringLiteral("PROTOTYPE  •  DEMO DATA")
+            : (dataFresh
+                ? QStringLiteral("RXN BMS  •  DATA ACTIVE")
+                : QStringLiteral("RXN BMS  •  NOT CONNECTED")));
+    }
+
     if (bankVoltageValue_)
         bankVoltageValue_->setText(bankVoltageOk ? QString::number(voltageV, 'f', 2) : QStringLiteral("N/A"));
     if (currentValue_)
