@@ -112,7 +112,61 @@ QList<BatteryReading> RxnBmsDataSource::readBatteries()
             }
         }
 
-        lastCellReadings_.append(reading);
+        // RXN registers 72..75: individual battery temperatures.
+       // Verified response: ACK + raw temperature + two trailing bytes.
+       // Conversion: Celsius = raw - 128; raw zero is invalid.
+       const quint16 temperatureAddress =
+           RxnBmsProtocol::RegBatteryTemperature + index;
+
+       const auto temperatureResult =
+           protocol_.readRealTimeRegister(temperatureAddress, 1);
+
+       if (temperatureResult.ok &&
+           temperatureResult.data.size() == 1 &&
+           temperatureResult.rawResponse.size() == 4) {
+
+           const quint8 rawTemperature =
+               static_cast<quint8>(temperatureResult.data.at(0));
+
+           if (rawTemperature != 0) {
+               reading.temperatureC =
+                   static_cast<double>(rawTemperature) - 128.0;
+               reading.temperatureValid = true;
+
+               qInfo().noquote()
+                   << QStringLiteral(
+                          "RXN battery %1 temperature: register=%2 raw=%3 value=%4 C")
+                          .arg(reading.id)
+                          .arg(temperatureAddress)
+                          .arg(rawTemperature)
+                          .arg(reading.temperatureC, 0, 'f', 1);
+           } else {
+               qWarning().noquote()
+                   << QStringLiteral(
+                          "RXN battery %1 temperature register %2 returned invalid raw value 0")
+                          .arg(reading.id)
+                          .arg(temperatureAddress);
+           }
+       } else {
+           const QString detail = !temperatureResult.ok
+               ? temperatureResult.error
+               : QStringLiteral("unexpected response/data length: raw=%1, data=%2")
+                     .arg(temperatureResult.rawResponse.size())
+                     .arg(temperatureResult.data.size());
+
+           qWarning().noquote()
+               << QStringLiteral(
+                      "RXN battery %1 temperature register %2 unavailable: %3")
+                      .arg(reading.id)
+                      .arg(temperatureAddress)
+                      .arg(detail);
+       }
+
+       // Aggregate sensor availability; individual flags remain authoritative.
+       reading.sensorValid =
+           reading.voltageValid || reading.temperatureValid;
+
+       lastCellReadings_.append(reading);
     }
 
     return lastCellReadings_;

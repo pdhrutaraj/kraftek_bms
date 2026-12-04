@@ -205,14 +205,42 @@ protected:
             painter.drawText(plot, Qt::AlignCenter, QStringLiteral("SOC trend"));
             return;
         }
+
         QPainterPath path;
+        bool segmentStarted = false;
+        int validSamples = 0;
+
         for (int i = 0; i < values_.size(); ++i) {
-            const qreal x = plot.left() + (plot.width() * i / qMax(1, values_.size() - 1));
-            const qreal y = plot.bottom() - (qBound(0.0, values_.at(i), 100.0) / 100.0) * plot.height();
-            if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+            const double value = values_.at(i);
+            if (!qIsFinite(value) || value < 0.0 || value > 100.0) {
+                segmentStarted = false;
+                continue;
+            }
+
+            const qreal x = plot.left() +
+                (plot.width() * i / qMax(1, values_.size() - 1));
+            const qreal y = plot.bottom() -
+                (value / 100.0) * plot.height();
+
+            if (!segmentStarted) {
+                path.moveTo(x, y);
+                segmentStarted = true;
+            } else {
+                path.lineTo(x, y);
+            }
+            ++validSamples;
         }
-        painter.setPen(QPen(QColor("#e4bd63"), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(path);
+
+        if (validSamples == 0) {
+            painter.setPen(QColor("#8499aa"));
+            painter.drawText(plot, Qt::AlignCenter,
+                             QStringLiteral("SOC trend unavailable"));
+            return;
+        }
+
+        painter.setPen(QPen(QColor("#e4bd63"), 2.0, Qt::SolidLine,
+                            Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(path);        painter.drawPath(path);
     }
 private:
     QVector<double> values_;
@@ -529,10 +557,33 @@ connect(shutdownButton, &QPushButton::clicked,
                double weakestVoltage, double weakestTemperature, int validCount, int invalidCount) {
             if (bankSohBar_) { bankSohBar_->setVisible(available); bankSohBar_->setValue(qRound(bankSoh)); }
             if (weakestBatteryValue_) {
-                if (!available) weakestBatteryValue_->setText(QStringLiteral("Bank SOH unavailable — no valid battery health readings."));
-                else weakestBatteryValue_->setText(QStringLiteral("Weakest: B%1 · %2% SOH · %3 V · %4 °C\nValid batteries: %5 · invalid: %6")
-                    .arg(weakestId).arg(weakestSoh,0,'f',1).arg(weakestVoltage,0,'f',2)
-                    .arg(weakestTemperature,0,'f',1).arg(validCount).arg(invalidCount));
+                if (!available) {
+                    weakestBatteryValue_->setText(
+                        QStringLiteral("Bank SOH unavailable — no valid battery health readings."));
+                } else {
+                    QString voltageText = QStringLiteral("N/A");
+                    QString temperatureText = QStringLiteral("N/A");
+
+                    const auto readings = model_->readings();
+                    for (const BatteryReading &reading : readings) {
+                        if (reading.id != weakestId)
+                            continue;
+
+                        if (reading.voltageValid && qIsFinite(reading.voltageV))
+                            voltageText = QStringLiteral("%1 V").arg(reading.voltageV, 0, 'f', 2);
+
+                        if (reading.temperatureValid && qIsFinite(reading.temperatureC))
+                            temperatureText = QStringLiteral("%1 °C").arg(reading.temperatureC, 0, 'f', 1);
+
+                        break;
+                    }
+
+                    weakestBatteryValue_->setText(
+                        QStringLiteral("Weakest: B%1 · %2% SOH · %3 · %4\\nValid batteries: %5 · invalid: %6")
+                            .arg(weakestId).arg(weakestSoh, 0, 'f', 1)
+                            .arg(voltageText).arg(temperatureText)
+                            .arg(validCount).arg(invalidCount));
+                }
             }
             for (int i=0; i<4; ++i) {
                 if (!batterySoh_[i] || !batterySohBars_[i]) continue;
@@ -2593,11 +2644,13 @@ void MainWindow::updateMetrics(double voltageV, double currentA, double socPct, 
         bankSohBar_->setEnabled(bankSohOk);
     }
 
-    if (bankSocOk) {
-        bankSocHistory_.append(qBound(0.0, socPct, 100.0));
-        while (bankSocHistory_.size() > 60)
-            bankSocHistory_.removeFirst();
-    }
+    // Preserve one history slot per refresh; invalid samples create graph gaps.
+    bankSocHistory_.append(
+        bankSocOk ? qBound(0.0, socPct, 100.0)
+                  : std::numeric_limits<double>::quiet_NaN());
+    while (bankSocHistory_.size() > 60)
+        bankSocHistory_.removeFirst();
+
     if (bankSocGraph_)
         bankSocGraph_->setValues(bankSocHistory_);
 

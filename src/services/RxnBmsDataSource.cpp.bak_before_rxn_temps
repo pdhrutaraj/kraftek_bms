@@ -1,0 +1,182 @@
+#include "RxnBmsDataSource.h"
+
+#include <QDebug>
+
+RxnBmsDataSource::RxnBmsDataSource(const QString &portName)
+    : portName_(portName.trimmed())
+{
+    if (portName_.isEmpty())
+        portName_ = QStringLiteral("/dev/ttyUSB0");
+}
+
+bool RxnBmsDataSource::ensureOpen(QString *error)
+{
+    if (protocol_.isOpen())
+        return true;
+
+    QString openError;
+    if (!protocol_.open(portName_, &openError)) {
+        if (error) {
+            *error = QStringLiteral("Cannot open %1: %2")
+                         .arg(portName_, openError);
+        }
+        return false;
+    }
+
+    lastReportedError_.clear();
+
+    qInfo().noquote()
+        << QStringLiteral("RXN serial link opened: %1, 115200 baud, 8N1")
+               .arg(protocol_.portName());
+
+    return true;
+}
+
+QList<BatteryReading> RxnBmsDataSource::readBatteries()
+{
+    // Four-block register mapping is not yet verified.
+    // Never generate fabricated BatteryReading values.
+    return {};
+}
+
+BankStatus RxnBmsDataSource::readBankStatus()
+{
+    BankStatus status;
+    status.mode = QStringLiteral("48 V Series");
+
+    // Explicitly invalidate nominal defaults from BatteryTypes.h.
+    status.voltageV = 0.0;
+    status.currentA = 0.0;
+    status.socPct = 0.0;
+    status.sohPct = 0.0;
+
+    status.voltageValid = false;
+    status.currentValid = false;
+    status.socValid = false;
+    status.sohValid = false;
+
+    status.dataFresh = false;
+    status.charging = false;
+    status.systemState = QStringLiteral("RXN BMS NOT CONNECTED");
+
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        status.systemState =
+            QStringLiteral("RXN LINK ERROR: %1").arg(openError);
+
+        if (lastReportedError_ != openError) {
+            qWarning().noquote() << status.systemState;
+            lastReportedError_ = openError;
+        }
+        return status;
+    }
+
+    // Register 19: OEM-confirmed one-byte current count.
+    // Scale: 0.1 A per count.
+    const auto currentResult = protocol_.readRealTimeRegister(
+        RxnBmsProtocol::RegBatteryCurrent, 1);
+
+    if (!currentResult.ok || currentResult.data.size() != 1) {
+        const QString error = currentResult.ok
+            ? QStringLiteral("Register 19 returned %1 data bytes; expected 1")
+                  .arg(currentResult.data.size())
+            : QStringLiteral("Register 19 read failed: %1")
+                  .arg(currentResult.error);
+
+        status.systemState =
+            QStringLiteral("RXN READ ERROR: %1").arg(error);
+
+        if (lastReportedError_ != error) {
+            qWarning().noquote() << status.systemState;
+            lastReportedError_ = error;
+        }
+        return status;
+    }
+
+    // Register 20: one-byte direction.
+    const auto directionResult = protocol_.readRealTimeRegister(
+        RxnBmsProtocol::RegBatteryCurrentDirection, 1);
+
+    if (!directionResult.ok || directionResult.data.size() != 1) {
+        const QString error = directionResult.ok
+            ? QStringLiteral("Register 20 returned %1 data bytes; expected 1")
+                  .arg(directionResult.data.size())
+            : QStringLiteral("Register 20 read failed: %1")
+                  .arg(directionResult.error);
+
+        status.systemState =
+            QStringLiteral("RXN READ ERROR: %1").arg(error);
+
+        if (lastReportedError_ != error) {
+            qWarning().noquote() << status.systemState;
+            lastReportedError_ = error;
+        }
+        return status;
+    }
+
+    const quint8 rawCurrent =
+        static_cast<quint8>(currentResult.data[0]);
+
+    const quint8 direction =
+        static_cast<quint8>(directionResult.data[0]);
+
+    QString directionText;
+
+    const double currentMagnitudeA =
+        static_cast<double>(rawCurrent) * 0.1;
+
+    switch (direction) {
+    case 0:
+        directionText = QStringLiteral("STANDBY");
+        status.charging = false;
+        // Standby is represented as zero signed current.
+        status.currentA = 0.0;
+        status.currentValid = true;
+        break;
+
+    case 1:
+        directionText = QStringLiteral("CHARGING");
+        status.charging = true;
+        status.currentA = currentMagnitudeA;
+        status.currentValid = true;
+        break;
+
+    case 2:
+        directionText = QStringLiteral("DISCHARGING");
+        status.charging = false;
+        status.currentA = -currentMagnitudeA;
+        status.currentValid = true;
+        break;
+
+    default:
+        directionText =
+            QStringLiteral("UNKNOWN(%1)").arg(direction);
+        status.charging = false;
+        status.currentValid = false;
+        break;
+    }
+
+    // Both RXN responses arrived successfully.
+    // This confirms link freshness only; it does not validate
+    // the engineering scale of current or the other bank channels.
+    status.dataFresh = true;
+
+    status.systemState = QStringLiteral(
+        "RXN LINK OK · CURRENT RAW=%1 · CURRENT=%2 A · DIRECTION=%3")
+        .arg(rawCurrent)
+        .arg(status.currentValid
+                 ? QString::number(status.currentA, 'f', 1)
+                 : QStringLiteral("N/A"))
+        .arg(directionText);
+
+    qInfo().noquote() << QStringLiteral(
+        "RXN read OK: reg19 raw=%1 response=%2; "
+        "reg20 direction=%3 response=%4")
+        .arg(rawCurrent)
+        .arg(QString::fromLatin1(currentResult.rawResponse.toHex(' ')))
+        .arg(direction)
+        .arg(QString::fromLatin1(directionResult.rawResponse.toHex(' ')));
+
+    lastReportedError_.clear();
+    return status;
+}
