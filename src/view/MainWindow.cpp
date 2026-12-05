@@ -597,7 +597,24 @@ connect(shutdownButton, &QPushButton::clicked,
             }
         });
     connect(controller_, &DashboardController::databaseStatusChanged, this, [this](const QString &s) { if (databaseStatusValue_) databaseStatusValue_->setText(s); });
-    connect(controller_, &DashboardController::diagnosticsChanged, this, [this](const QString &status, const QString &summary, double score) { if (diagnosticStatusValue_) diagnosticStatusValue_->setText(QStringLiteral("%1 · score %2/100 — %3").arg(status).arg(score,0,'f',0).arg(summary)); });
+    connect(controller_, &DashboardController::diagnosticsChanged, this,
+            [this](const QString &status, const QString &summary, double score) {
+        if (!diagnosticStatusValue_)
+            return;
+
+        const bool scoreAvailable =
+            status != QStringLiteral("UNAVAILABLE") &&
+            status != QStringLiteral("PARTIAL") &&
+            status != QStringLiteral("NOT RUN");
+
+        const QString scoreText = scoreAvailable
+            ? QStringLiteral("%1/100").arg(score, 0, 'f', 0)
+            : QStringLiteral("N/A");
+
+        diagnosticStatusValue_->setText(
+            QStringLiteral("%1 · combined advisory score %2 — %3")
+                .arg(status, scoreText, summary));
+    });
     connect(controller_, &DashboardController::aiDemoChanged, this, &MainWindow::updateAiDemo);
     auto *timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, [this]() { clockValue_->setText(QDateTime::currentDateTime().toString("dd MMM yyyy  •  HH:mm:ss")); controller_->refresh(); });
@@ -947,9 +964,11 @@ QWidget *MainWindow::makeAiDemoPage() {
 
 void MainWindow::updateAiDemo(
     const QString &scenario, const QString &mlClass,
-    double mlScore, double anomalyScore,
-    int validSensorCount, int invalidSensorCount,
+    double mlScore, double statisticalScore,
+    double anomalyScore, int validSensorCount, int invalidSensorCount,
     const QStringList &findings, const QString &summary) {
+
+    Q_UNUSED(anomalyScore);
 
     const bool isSimulator =
         controller_ && controller_->sourceId() == QStringLiteral("SIMULATOR");
@@ -973,7 +992,7 @@ void MainWindow::updateAiDemo(
     if (aiAnomalyScoreValue_) {
         aiAnomalyScoreValue_->setText(
             analysisAvailable
-                ? QStringLiteral("%1 / 100").arg(anomalyScore, 0, 'f', 1)
+                ? QStringLiteral("%1 / 100").arg(statisticalScore, 0, 'f', 1)
                 : QStringLiteral("N/A"));
     }
 
@@ -1345,6 +1364,8 @@ QWidget *MainWindow::makeSystemPage() {
         cl->addWidget(label(names[i], "metricEyebrow"));
         auto *v = label(states[i], "systemStateValue");
         v->setWordWrap(true);
+        if (i == 0) dataSourceStatusValue_ = v;
+        if (i == 2) interfaceStatusValue_ = v;
         if (i == 1) databaseStatusValue_ = v;
         if (i == 4) diagnosticStatusValue_ = v;
         cl->addWidget(v);
@@ -1359,7 +1380,7 @@ QWidget *MainWindow::makeSystemPage() {
 
     const QString warningText = isSimulator
         ? "SQLite records HMI telemetry and diagnostic events. AI/ML diagnostics combine statistical heuristics with a lightweight classifier fitted only to synthetic demo samples; this is not validated against field data or safety-certified. Outputs are advisory only. Protection remains deterministic and local to the BMS hardware. This interface is a prototype visualization only; do not use it for operational battery control until sensing, protection, communications, fail-safe behavior and acceptance tests are independently verified."
-        : "SQLite records HMI telemetry and diagnostic events. RXN BMS telemetry is not connected, and no validated RXN field-data AI/ML diagnostic model is configured. Outputs are advisory only and are not protection signals. Protection must remain deterministic and local to the BMS hardware. This interface is a prototype visualization only; do not use it for operational battery control until sensing, protection, communications, fail-safe behavior and acceptance tests are independently verified.";
+        : "SQLite records HMI telemetry and diagnostic events. RXN BMS telemetry connection status is monitored live, and no validated RXN field-data AI/ML diagnostic model is configured. Outputs are advisory only and are not protection signals. Protection must remain deterministic and local to the BMS hardware. This interface is a prototype visualization only; do not use it for operational battery control until sensing, protection, communications, fail-safe behavior and acceptance tests are independently verified.";
 
     auto *text = label(warningText, "pageDescription");
     text->setWordWrap(true);
@@ -2613,6 +2634,22 @@ void MainWindow::updateMetrics(double voltageV, double currentA, double socPct, 
 
     if (systemStateValue_)
         systemStateValue_->setText(systemState);
+
+    if (dataSourceStatusValue_) {
+        dataSourceStatusValue_->setText(isSimulator
+            ? QStringLiteral("SIMULATOR ACTIVE")
+            : (dataFresh
+                ? QStringLiteral("RXN BMS DATA ACTIVE")
+                : QStringLiteral("RXN BMS NOT CONNECTED")));
+    }
+
+    if (interfaceStatusValue_) {
+        interfaceStatusValue_->setText(isSimulator
+            ? QStringLiteral("SIMULATED INTERFACE")
+            : (dataFresh
+                ? QStringLiteral("RS-485 INTEGRATED — RXN BMS | CAN NOT INTEGRATED")
+                : QStringLiteral("RS-485 CONFIGURED — NO LIVE DATA | CAN NOT INTEGRATED")));
+    }
 
     if (telemetryValue_) {
         if (dataFresh) {

@@ -260,14 +260,14 @@ DiagnosticResult DiagnosticEngine::evaluate(
         }
     }
 
-    const double statisticalScore =
+    out.statisticalScore =
         qMin(100.0, out.findings.size() * 25.0);
 
     const bool mlAnomaly =
         out.mlClass != QStringLiteral("NORMAL");
 
     out.anomalyScore = qMax(
-        statisticalScore,
+        out.statisticalScore,
         mlAnomaly ? qMax(35.0, out.mlScore) : 0.0);
 
     if (!out.findings.isEmpty() || mlAnomaly) {

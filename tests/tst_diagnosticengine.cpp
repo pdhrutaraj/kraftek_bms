@@ -67,6 +67,7 @@ void DiagnosticEngineTest::staleBankIsUnavailable() {
 
     QCOMPARE(result.status, QStringLiteral("UNAVAILABLE"));
     QCOMPARE(result.mlClass, QStringLiteral("NOT RUN"));
+    QCOMPARE(result.statisticalScore, 0.0);
     QCOMPARE(result.anomalyScore, 0.0);
     QCOMPARE(result.mlScore, 0.0);
 }
@@ -180,7 +181,8 @@ void DiagnosticEngineTest::invalidSensorMeasurementsAreExcluded() {
 
     QCOMPARE(result.status, QStringLiteral("REVIEW"));
     QCOMPARE(result.mlClass, QStringLiteral("SENSOR_ANOMALY"));
-    QVERIFY(result.anomalyScore > 0.0);
+    QCOMPARE(result.statisticalScore, 25.0);
+    QVERIFY(result.anomalyScore >= result.statisticalScore);
 
     QVERIFY(result.summary.contains(QStringLiteral("invalid")));
     for (const QString &finding : result.findings) {
@@ -200,6 +202,8 @@ void DiagnosticEngineTest::blockImbalanceIsReviewed() {
     }, normalBank());
 
     QCOMPARE(result.status, QStringLiteral("REVIEW"));
+    QCOMPARE(result.statisticalScore, 25.0);
+    QVERIFY(result.anomalyScore >= result.statisticalScore);
     QVERIFY(result.summary.contains(QStringLiteral("Block-voltage imbalance")));
 }
 
@@ -214,6 +218,8 @@ void DiagnosticEngineTest::highTemperatureIsReviewed() {
     }, normalBank());
 
     QCOMPARE(result.status, QStringLiteral("REVIEW"));
+    QCOMPARE(result.statisticalScore, 25.0);
+    QVERIFY(result.anomalyScore >= result.statisticalScore);
     QVERIFY(result.summary.contains(QStringLiteral("High terminal temperature")));
 }
 

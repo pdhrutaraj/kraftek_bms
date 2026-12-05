@@ -8,6 +8,7 @@ struct DiagnosticResult {
     QString summary = QStringLiteral("Waiting for valid battery telemetry");
     QString mlClass = QStringLiteral("NOT RUN");
     QStringList findings;
+    double statisticalScore = 0.0;
     double anomalyScore = 0.0;
     double mlScore = 0.0;
 };

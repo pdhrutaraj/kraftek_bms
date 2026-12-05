@@ -41,8 +41,9 @@ signals:
     void databaseStatusChanged(const QString &status);
     void diagnosticsChanged(const QString &status, const QString &summary, double anomalyScore);
     void aiDemoChanged(const QString &scenario, const QString &mlClass,
-                       double mlScore, double anomalyScore,
-                       int validSensorCount, int invalidSensorCount,
+                       double mlScore, double statisticalScore,
+                       double anomalyScore, int validSensorCount,
+                       int invalidSensorCount,
                        const QStringList &findings, const QString &summary);
 
 private:

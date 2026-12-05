@@ -1,6 +1,9 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QFileInfo>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QSqlError>
 #include <cmath>
 
 #include "services/TelemetryDatabase.h"
@@ -324,6 +327,57 @@ void TelemetryDatabaseTest::savesDiagnosticForExistingSnapshot()
                  0.05,
                  0.02),
              qPrintable(database.lastError()));
+
+    // Read the persisted row through an independent SQLite connection.
+    const QString connectionName =
+        QStringLiteral("diagnostic_readback_test_connection");
+    QString queryError;
+    QString storedClass;
+    QString storedModelVersion;
+    double storedStatisticalScore = -1.0;
+    double storedMlScore = -1.0;
+    bool querySucceeded = false;
+    bool rowFound = false;
+
+    {
+        QSqlDatabase verifyDb = QSqlDatabase::addDatabase(
+            QStringLiteral("QSQLITE"), connectionName);
+        verifyDb.setDatabaseName(database.databasePath());
+
+        if (verifyDb.open()) {
+            {
+                QSqlQuery query(verifyDb);
+                query.prepare(QStringLiteral(
+                    "SELECT ml_class, statistical_score, ml_score, model_version "
+                    "FROM ai_diagnostics WHERE telemetry_id = ?"));
+                query.addBindValue(snapshotId);
+
+                querySucceeded = query.exec();
+                if (!querySucceeded) {
+                    queryError = query.lastError().text();
+                } else if (query.next()) {
+                    rowFound = true;
+                    storedClass = query.value(0).toString();
+                    storedStatisticalScore = query.value(1).toDouble();
+                    storedMlScore = query.value(2).toDouble();
+                    storedModelVersion = query.value(3).toString();
+                }
+            }
+            verifyDb.close();
+        } else {
+            queryError = verifyDb.lastError().text();
+        }
+    }
+
+    QSqlDatabase::removeDatabase(connectionName);
+
+    QVERIFY2(querySucceeded, qPrintable(queryError));
+    QVERIFY(rowFound);
+    QCOMPARE(storedClass, QStringLiteral("NORMAL"));
+    QVERIFY(std::abs(storedStatisticalScore - 0.05) < 1e-9);
+    QVERIFY(std::abs(storedMlScore - 0.02) < 1e-9);
+    QCOMPARE(storedModelVersion,
+             QStringLiteral("synthetic-centroid-demo-v1"));
 }
 
 void TelemetryDatabaseTest::rejectsDiagnosticForUnknownSnapshot()

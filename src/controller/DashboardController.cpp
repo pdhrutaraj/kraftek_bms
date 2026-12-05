@@ -109,7 +109,7 @@ void DashboardController::refresh()
         emit aiDemoChanged(
             QStringLiteral("N/A"),
             QStringLiteral("NOT RUN"),
-            0.0, 0.0, -1, -1, QStringList(),
+            0.0, 0.0, 0.0, -1, -1, QStringList(),
             QStringLiteral("No fresh telemetry. No AI analysis was performed."));
 
         emit databaseStatusChanged(
@@ -182,7 +182,7 @@ void DashboardController::refresh()
         if (stored) {
             aiStored = database_.saveDiagnostic(
                 snapshotId, scenario, d.status, d.summary,
-                d.mlClass, d.anomalyScore, d.mlScore);
+                d.mlClass, d.statisticalScore, d.mlScore);
         }
 
         int validSensorCount = 0;
@@ -198,8 +198,9 @@ void DashboardController::refresh()
 
         emit diagnosticsChanged(d.status, d.summary, d.anomalyScore);
         emit aiDemoChanged(
-            scenario, d.mlClass, d.mlScore, d.anomalyScore,
-            validSensorCount, invalidSensorCount, d.findings, d.summary);
+            scenario, d.mlClass, d.mlScore, d.statisticalScore,
+            d.anomalyScore, validSensorCount, invalidSensorCount,
+            d.findings, d.summary);
 
         const QString diagnosticKey =
             scenario + QStringLiteral("|") + d.status +
@@ -233,7 +234,7 @@ void DashboardController::refresh()
         emit aiDemoChanged(
             QStringLiteral("N/A"),
             QStringLiteral("NOT RUN"),
-            0.0, 0.0, -1, -1, QStringList(),
+            0.0, 0.0, 0.0, -1, -1, QStringList(),
             isSimulator
                 ? reason
                 : QStringLiteral("No validated RXN field-data diagnostic model is configured."));

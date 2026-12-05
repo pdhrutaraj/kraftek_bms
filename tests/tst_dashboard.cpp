@@ -187,6 +187,28 @@ private slots:
         }
     }
 
+    void unavailableDiagnosticsShowNaInsteadOfZeroScore()
+    {
+        QVERIFY(window_);
+
+        QLabel *diagnosticLabel = nullptr;
+        for (auto *candidate : window_->findChildren<QLabel *>()) {
+            if (candidate->text().contains(
+                    QStringLiteral("combined advisory score"))) {
+                diagnosticLabel = candidate;
+                break;
+            }
+        }
+
+        QVERIFY(diagnosticLabel);
+        QVERIFY(diagnosticLabel->text().startsWith(
+            QStringLiteral("NOT RUN")));
+        QVERIFY(diagnosticLabel->text().contains(
+            QStringLiteral("combined advisory score N/A")));
+        QVERIFY(!diagnosticLabel->text().contains(
+            QStringLiteral("0/100")));
+    }
+
     void oneInvalidSensorDoesNotHideOtherBatteries()
     {
         QVERIFY(source_);

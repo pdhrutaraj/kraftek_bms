@@ -60,8 +60,8 @@ private:
     void appendRs485Log(const QString &message);
     void reportUnverifiedRs485Parameter(const QString &parameter);
     void updateAiDemo(const QString &scenario, const QString &mlClass,
-                      double mlScore, double anomalyScore,
-                      int validSensorCount, int invalidSensorCount,
+                      double mlScore, double statisticalScore,
+                      double anomalyScore, int validSensorCount, int invalidSensorCount,
                       const QStringList &findings, const QString &summary);
     void updateResponsiveLayout();
     void loadHistory();
@@ -87,6 +87,8 @@ private:
     QLabel *clockValue_ = nullptr;
     QLabel *databaseStatusValue_ = nullptr;
     QLabel *diagnosticStatusValue_ = nullptr;
+    QLabel *dataSourceStatusValue_ = nullptr;
+    QLabel *interfaceStatusValue_ = nullptr;
     QLabel *chargeStatusValue_ = nullptr;
     QLabel *weakestBatteryValue_ = nullptr;
     QLabel *batteryVoltage_[4] = {nullptr, nullptr, nullptr, nullptr};
